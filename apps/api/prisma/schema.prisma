@@ -1,0 +1,197 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Country {
+  GB
+  IE
+}
+
+enum Currency {
+  GBP
+  EUR
+}
+
+enum Category {
+  furniture
+  electronics
+}
+
+enum OrderStatus {
+  open
+  confirmed
+  cancelled
+}
+
+enum PaymentStatus {
+  pending
+  paid
+  expired
+  refund_pending
+  refunded
+}
+
+enum PaymentOutcome {
+  succeeded
+  failed
+}
+
+enum RefundStatus {
+  pending
+  completed
+}
+
+enum EmailStatus {
+  pending
+  sent
+  failed
+}
+
+model Customer {
+  id                   String           @id
+  name                 String
+  email                String           @unique
+  deliveryCountry      Country
+  orderCurrency        Currency
+  completedOrdersCount Int              @default(0)
+  abandonedOrdersCount Int              @default(0)
+  discountCoupons      DiscountCoupon[]
+  orders               Order[]
+}
+
+/// A single-use coupon owned by one customer.
+/// `reservedByOrderId` is set while an unpaid order holds it; `usedAt` once that order is paid.
+model DiscountCoupon {
+  id                 String    @id @default(uuid())
+  customerId         String
+  customer           Customer  @relation(fields: [customerId], references: [id])
+  code               String
+  expired            Boolean   @default(false)
+  discountPercentage Decimal   @db.Decimal(5, 2)
+  /// null = applies to every line
+  category           Category?
+  reservedByOrderId  String?   @unique
+  usedAt             DateTime?
+
+  @@unique([customerId, code])
+}
+
+/// Prices are integer minor units (pence, cents). A null price means the
+/// product cannot be ordered in that currency.
+model Product {
+  id                         String    @id
+  name                       String
+  shortDescription           String
+  inStock                    Int
+  allowSellingWhenOutOfStock Boolean   @default(false)
+  category                   Category?
+  gbpMinor                   Int?
+  eurMinor                   Int?
+}
+
+model Order {
+  id               String              @id @default(uuid())
+  customerId       String
+  customer         Customer            @relation(fields: [customerId], references: [id])
+  currency         Currency
+  deliveryCountry  Country
+  vatRateBps       Int
+  couponCode       String?
+  couponPercentage Decimal?            @db.Decimal(5, 2)
+  couponCategory   Category?
+  subtotalMinor    Int
+  discountMinor    Int
+  vatMinor         Int
+  totalMinor       Int
+  status           OrderStatus         @default(open)
+  paymentStatus    PaymentStatus       @default(pending)
+  expiresAt        DateTime
+  paidAt           DateTime?
+  idempotencyKey   String              @unique
+  /// Hash of the create request, to detect an idempotency key reused with a different body.
+  requestHash      String
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  lines            OrderLine[]
+  paymentAttempts  PaymentAttempt[]
+  refund           Refund?
+  emails           EmailNotification[]
+
+  @@index([customerId, createdAt(sort: Desc)])
+  @@index([paymentStatus, expiresAt])
+}
+
+model OrderLine {
+  id             String    @id @default(uuid())
+  orderId        String
+  order          Order     @relation(fields: [orderId], references: [id])
+  productId      String
+  productName    String
+  category       Category?
+  unitPriceMinor Int
+  quantity       Int
+  subtotalMinor  Int
+  discountMinor  Int
+  netMinor       Int
+  vatMinor       Int
+  totalMinor     Int
+
+  @@index([orderId])
+}
+
+model PaymentAttempt {
+  id             String         @id @default(uuid())
+  orderId        String
+  order          Order          @relation(fields: [orderId], references: [id])
+  outcome        PaymentOutcome
+  failureReason  String?
+  idempotencyKey String         @unique
+  createdAt      DateTime       @default(now())
+
+  @@index([orderId])
+}
+
+model Refund {
+  id          String       @id @default(uuid())
+  orderId     String       @unique
+  order       Order        @relation(fields: [orderId], references: [id])
+  amountMinor Int
+  status      RefundStatus @default(pending)
+  requestedAt DateTime     @default(now())
+  completedAt DateTime?
+}
+
+model EmailNotification {
+  id        String      @id @default(uuid())
+  orderId   String
+  order     Order       @relation(fields: [orderId], references: [id])
+  type      String
+  status    EmailStatus @default(pending)
+  attempts  Int         @default(0)
+  lastError String?
+  sentAt    DateTime?
+
+  @@unique([orderId, type])
+}
+
+/// Written in the same transaction as the state change it announces;
+/// the relay publishes unsent rows to the queues.
+model OutboxEvent {
+  id          String    @id @default(uuid())
+  type        String
+  payload     Json
+  createdAt   DateTime  @default(now())
+  publishedAt DateTime?
+
+  @@index([publishedAt, createdAt])
+}
+
+model SystemSetting {
+  key   String @id
+  value String
+}

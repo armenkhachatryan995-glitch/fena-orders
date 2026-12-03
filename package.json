@@ -15,7 +15,11 @@
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present"
+    "test": "npm run test --workspaces --if-present",
+    "postinstall": "npm run db:generate -w @fena/api",
+    "db:migrate": "npm run db:migrate -w @fena/api --",
+    "db:deploy": "npm run db:deploy -w @fena/api",
+    "db:seed": "npm run db:seed -w @fena/api"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
