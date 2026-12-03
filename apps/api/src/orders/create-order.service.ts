@@ -1,4 +1,5 @@
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
+import { byProductId } from '../catalog/stock-lock-order';
 import { ENV, type Env } from '../config/config.module';
 import { DomainError } from '../common/domain-error';
 import { OutboxService } from '../outbox/outbox.service';
@@ -9,7 +10,6 @@ import { type OrderDraft, OrderDraftService, outOfStock } from './order-draft.se
 import {
   type NormalizedOrderInput,
   type OrderInput,
-  byProductId,
   hashOrderInput,
   normalizeOrderInput,
 } from './order-input';

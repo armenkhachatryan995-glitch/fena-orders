@@ -9,8 +9,16 @@ export type Category = (typeof CATEGORIES)[number] | null;
 /** VAT rate per delivery country, in basis points (2000 = 20%). */
 export const VAT_RATE_BPS: Record<Country, number> = { GB: 2000, IE: 2300 };
 
-export type OrderStatus = 'open' | 'confirmed' | 'cancelled';
-export type PaymentStatus = 'pending' | 'paid' | 'expired' | 'refund_pending' | 'refunded';
+export const ORDER_STATUSES = ['open', 'confirmed', 'cancelled'] as const;
+export type OrderStatus = (typeof ORDER_STATUSES)[number];
+export const PAYMENT_STATUSES = [
+  'pending',
+  'paid',
+  'expired',
+  'refund_pending',
+  'refunded',
+] as const;
+export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
 export const ERROR_CODES = [
   'CUSTOMER_NOT_FOUND',

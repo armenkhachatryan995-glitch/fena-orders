@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { HttpStatus } from '@nestjs/common';
+import { byProductId } from '../catalog/stock-lock-order';
 import { DomainError } from '../common/domain-error';
 import { normalizeEmail } from '../common/normalize-email';
 import type { ValidationDetail } from '../common/validation';
@@ -58,13 +59,6 @@ export function normalizeOrderInput(input: OrderInput): NormalizedOrderInput {
     couponCode: input.couponCode ? normalizeCouponCode(input.couponCode) : null,
   };
 }
-
-/**
- * Sorts by product id, comparing code units: the result does not depend on the
- * locale of the machine, so every API instance produces the same order.
- */
-export const byProductId = (a: { productId: string }, b: { productId: string }): number =>
-  a.productId < b.productId ? -1 : a.productId > b.productId ? 1 : 0;
 
 /**
  * SHA-256 of the canonical request, stored with the order. A repeated

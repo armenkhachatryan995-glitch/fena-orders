@@ -1,9 +1,15 @@
-import { CURRENCIES, type Currency, type OrderStatus, type PaymentStatus } from '@fena/shared';
+import {
+  CURRENCIES,
+  type Currency,
+  ORDER_STATUSES,
+  type OrderStatus,
+  PAYMENT_STATUSES,
+  type PaymentStatus,
+} from '@fena/shared';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsInt, IsOptional, Max, Min } from 'class-validator';
 import { EmailQueryDto } from '../../catalog/dto/email-query.dto';
-import { ORDER_STATUSES, PAYMENT_STATUSES } from './order-response';
 
 export const DEFAULT_PAGE_SIZE = 20;
 export const MAX_PAGE_SIZE = 100;

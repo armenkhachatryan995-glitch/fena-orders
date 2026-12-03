@@ -1,7 +1,8 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import { DomainError } from '../common/domain-error';
-import { PAYMENT_ATTEMPT_SELECT, type PaymentAttemptDto } from '../orders/dto/order-response';
+import type { PaymentAttemptDto } from '../orders/dto/order-response';
+import { PAYMENT_ATTEMPT_SELECT } from '../orders/order-detail-select';
 import { OrderQueryService } from '../orders/order-query.service';
 import { type PaymentState, lockPaymentState, markPaidIfPayable } from '../orders/payment-deadline';
 import { OutboxService } from '../outbox/outbox.service';

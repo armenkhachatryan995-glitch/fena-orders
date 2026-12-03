@@ -4,7 +4,8 @@ import { CatalogService } from '../catalog/catalog.service';
 import { DomainError } from '../common/domain-error';
 import { PrismaService } from '../prisma/prisma.service';
 import type { OrderListDto } from './dto/list-orders.dto';
-import { ORDER_DETAIL_SELECT, OrderDto } from './dto/order-response';
+import { OrderDto } from './dto/order-response';
+import { ORDER_DETAIL_SELECT } from './order-detail-select';
 
 /** Read side of orders. */
 @Injectable()
