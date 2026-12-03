@@ -1,4 +1,5 @@
 import { ArgumentsHost, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { IsInt, IsString, Min } from 'class-validator';
 import { DomainError } from './domain-error';
 import { DomainExceptionFilter } from './domain-exception.filter';
@@ -13,9 +14,22 @@ class SampleDto {
   quantity!: number;
 }
 
-function runFilter(exception: unknown): { status: number; body: unknown } {
-  const result = { status: 0, body: undefined as unknown };
+interface FilterResult {
+  status: number;
+  body: unknown;
+  headers: Record<string, string>;
+}
+
+const prismaError = (code: string) =>
+  new Prisma.PrismaClientKnownRequestError('internal detail', { code, clientVersion: 'test' });
+
+function runFilter(exception: unknown): FilterResult {
+  const result: FilterResult = { status: 0, body: undefined, headers: {} };
   const response = {
+    setHeader(name: string, value: string) {
+      result.headers[name] = value;
+      return response;
+    },
     status(code: number) {
       result.status = code;
       return response;
@@ -30,8 +44,9 @@ function runFilter(exception: unknown): { status: number; body: unknown } {
   } as unknown as ArgumentsHost;
 
   const filter = new DomainExceptionFilter();
-  // Silence the expected error log for the "unknown error" case.
+  // Silence the expected logs of the "unknown error" and "busy" cases.
   jest.spyOn(filter['logger'], 'error').mockImplementation(() => undefined);
+  jest.spyOn(filter['logger'], 'warn').mockImplementation(() => undefined);
   filter.catch(exception, host);
   return result;
 }
@@ -78,5 +93,27 @@ describe('DomainExceptionFilter', () => {
 
     expect(status).toBe(500);
     expect(body).toEqual({ error: { code: 'INTERNAL_ERROR', message: 'Unexpected error' } });
+  });
+
+  it.each([
+    ['P2028', 'the transaction timed out or could not start in time'],
+    ['P2034', 'the transaction hit a write conflict or a deadlock'],
+    ['P2024', 'no connection was free in the pool in time'],
+  ])('answers 503 SERVICE_BUSY with Retry-After when %s: %s', (code) => {
+    const { status, body, headers } = runFilter(prismaError(code));
+
+    expect(status).toBe(503);
+    expect(body).toEqual({
+      error: { code: 'SERVICE_BUSY', message: 'The service is busy, please try again' },
+    });
+    expect(headers).toEqual({ 'Retry-After': '1' });
+  });
+
+  it('keeps other database errors a 500 without a Retry-After header', () => {
+    const { status, body, headers } = runFilter(prismaError('P2002'));
+
+    expect(status).toBe(500);
+    expect(body).toEqual({ error: { code: 'INTERNAL_ERROR', message: 'Unexpected error' } });
+    expect(headers).toEqual({});
   });
 });

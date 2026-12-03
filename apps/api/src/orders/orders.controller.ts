@@ -17,6 +17,7 @@ import {
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiServiceUnavailableResponse,
   ApiTags,
   ApiUnprocessableEntityResponse,
 } from '@nestjs/swagger';
@@ -110,6 +111,9 @@ export class OrdersController {
   @ApiUnprocessableEntityResponse({
     description:
       'VALIDATION_FAILED, PRODUCT_NOT_AVAILABLE_IN_CURRENCY, COUPON_EXPIRED or COUPON_NOT_ELIGIBLE.',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'SERVICE_BUSY: nothing was saved; retry with the same key (see Retry-After).',
   })
   async create(
     @IdempotencyKey() idempotencyKey: string,

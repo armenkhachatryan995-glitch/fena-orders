@@ -7,6 +7,7 @@ import {
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiServiceUnavailableResponse,
   ApiTags,
   ApiUnprocessableEntityResponse,
 } from '@nestjs/swagger';
@@ -46,6 +47,9 @@ export class PaymentsController {
     description: 'ORDER_EXPIRED, ORDER_NOT_PAYABLE or IDEMPOTENCY_KEY_REUSED.',
   })
   @ApiUnprocessableEntityResponse({ description: 'VALIDATION_FAILED.' })
+  @ApiServiceUnavailableResponse({
+    description: 'SERVICE_BUSY: nothing was saved; retry with the same key (see Retry-After).',
+  })
   async pay(
     @Param('id') orderId: string,
     @IdempotencyKey() idempotencyKey: string,
