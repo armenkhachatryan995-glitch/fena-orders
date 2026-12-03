@@ -1,4 +1,4 @@
-import { CURRENCIES, type Category, type Currency } from '@fena/shared';
+import { CATEGORIES, CURRENCIES, type Category, type Currency } from '@fena/shared';
 import { ApiProperty } from '@nestjs/swagger';
 
 export const PRODUCT_NOT_ORDERABLE_REASONS = [
@@ -17,7 +17,7 @@ export class ProductDto {
   @ApiProperty()
   shortDescription!: string;
 
-  @ApiProperty({ enum: ['furniture', 'electronics'], nullable: true })
+  @ApiProperty({ enum: CATEGORIES, nullable: true })
   category!: Category;
 
   @ApiProperty({

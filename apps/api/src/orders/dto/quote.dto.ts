@@ -1,8 +1,13 @@
-import { COUNTRIES, CURRENCIES, type Category, type Country, type Currency } from '@fena/shared';
+import {
+  CATEGORIES,
+  COUNTRIES,
+  CURRENCIES,
+  type Category,
+  type Country,
+  type Currency,
+} from '@fena/shared';
 import { ApiProperty } from '@nestjs/swagger';
 import type { OrderDraft } from '../order-draft.service';
-
-const CATEGORY_VALUES = ['furniture', 'electronics'];
 
 export class QuoteCouponDto {
   @ApiProperty({ example: 'SOFA20' })
@@ -11,7 +16,7 @@ export class QuoteCouponDto {
   @ApiProperty({ example: 20, description: 'Discount in percent; may have decimals.' })
   discountPercentage!: number;
 
-  @ApiProperty({ enum: CATEGORY_VALUES, nullable: true, description: 'null = every line.' })
+  @ApiProperty({ enum: CATEGORIES, nullable: true, description: 'null = every line.' })
   category!: Category;
 }
 
@@ -22,7 +27,7 @@ export class QuoteLineDto {
   @ApiProperty({ example: 'Oak Dining Table' })
   productName!: string;
 
-  @ApiProperty({ enum: CATEGORY_VALUES, nullable: true })
+  @ApiProperty({ enum: CATEGORIES, nullable: true })
   category!: Category;
 
   @ApiProperty({ example: 34900, description: 'Unit price before VAT, minor units.' })

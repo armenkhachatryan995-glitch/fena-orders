@@ -27,7 +27,7 @@ describe('priceOrder', () => {
     const r = priceOrder({
       lines: [line(1000, 1)],
       vatRateBps: 2000,
-      coupon: { percentage: 10, category: null },
+      coupon: { bps: 1000, category: null },
     });
     expect(r).toMatchObject({ discountMinor: 100, vatMinor: 180, totalMinor: 1080 });
   });
@@ -36,7 +36,7 @@ describe('priceOrder', () => {
     const r = priceOrder({
       lines: [line(1000, 1, 'furniture'), line(1000, 1, 'electronics'), line(1000, 1, null)],
       vatRateBps: 2000,
-      coupon: { percentage: 20, category: 'furniture' },
+      coupon: { bps: 2000, category: 'furniture' },
     });
     expect(r.lines.map((l) => l.discountMinor)).toEqual([200, 0, 0]);
   });
@@ -46,7 +46,7 @@ describe('priceOrder', () => {
     const r = priceOrder({
       lines: [line(999, 1)],
       vatRateBps: 2000,
-      coupon: { percentage: 15, category: null },
+      coupon: { bps: 1500, category: null },
     });
     expect(r.lines[0]).toMatchObject({
       discountMinor: 150,
@@ -62,7 +62,7 @@ describe('priceOrder', () => {
       priceOrder({
         lines: [line(1000, 1)],
         vatRateBps: 2000,
-        coupon: { percentage: 5.5, category: null },
+        coupon: { bps: 550, category: null },
       }).discountMinor,
     ).toBe(55);
   });
@@ -71,7 +71,7 @@ describe('priceOrder', () => {
     const r = priceOrder({
       lines: [line(333, 3), line(1999, 7), line(1, 1)],
       vatRateBps: 2300,
-      coupon: { percentage: 12.5, category: null },
+      coupon: { bps: 1250, category: null },
     });
     const sum = (k: 'subtotalMinor' | 'discountMinor' | 'vatMinor' | 'totalMinor') =>
       r.lines.reduce((a, l) => a + l[k], 0);
@@ -82,11 +82,42 @@ describe('priceOrder', () => {
     expect(r.totalMinor).toBe(r.subtotalMinor - r.discountMinor + r.vatMinor);
   });
 
+  it('a 100% coupon leaves nothing to pay and no VAT', () => {
+    const r = priceOrder({
+      lines: [line(1000, 2)],
+      vatRateBps: 2000,
+      coupon: { bps: 10_000, category: null },
+    });
+    expect(r).toMatchObject({
+      subtotalMinor: 2000,
+      discountMinor: 2000,
+      vatMinor: 0,
+      totalMinor: 0,
+    });
+    expect(r.lines[0]).toMatchObject({ netMinor: 0, vatMinor: 0 });
+  });
+
+  it.each([10_001, 0, -500, 550.5, Number.NaN])('rejects a coupon of %p basis points', (bps) => {
+    expect(() =>
+      priceOrder({ lines: [line(1000, 1)], vatRateBps: 2000, coupon: { bps, category: null } }),
+    ).toThrow(/coupon/i);
+  });
+
+  it.each([
+    ['a negative price', line(-1, 1)],
+    ['a fractional price', line(10.5, 1)],
+    ['a price beyond safe integers', line(Number.MAX_SAFE_INTEGER + 1, 1)],
+    ['quantity 0', line(1000, 0)],
+    ['a fractional quantity', line(1000, 1.5)],
+  ])('rejects a line with %s', (_name, bad) => {
+    expect(() => priceOrder({ lines: [line(1000, 1), bad], vatRateBps: 2000 })).toThrow(/line/i);
+  });
+
   it('reports whether the coupon matched any line', () => {
     const r = priceOrder({
       lines: [line(1000, 1, 'electronics')],
       vatRateBps: 2000,
-      coupon: { percentage: 20, category: 'furniture' },
+      coupon: { bps: 2000, category: 'furniture' },
     });
     expect(r.couponApplied).toBe(false);
   });

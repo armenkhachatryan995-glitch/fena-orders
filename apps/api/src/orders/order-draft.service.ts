@@ -40,6 +40,27 @@ export interface OrderDraft {
   totalMinor: number;
 }
 
+/** Money columns are 32-bit integers. */
+const MAX_AMOUNT_MINOR = 2_147_483_647;
+
+/** 409 OUT_OF_STOCK listing every line that cannot be fulfilled. */
+export function outOfStock(
+  lines: { productId: string; productName: string; requested: number; available: number }[],
+): DomainError {
+  return new DomainError(
+    'OUT_OF_STOCK',
+    `Not enough stock for ${lines.map((line) => line.productName).join(', ')}`,
+    HttpStatus.CONFLICT,
+    {
+      items: lines.map(({ productId, requested, available }) => ({
+        productId,
+        requested,
+        available: Math.max(available, 0),
+      })),
+    },
+  );
+}
+
 /** A draft line before pricing. */
 type DraftProduct = Omit<
   DraftLine,
@@ -90,7 +111,8 @@ export class OrderDraftService {
       lines: products,
       vatRateBps,
       coupon: coupon && {
-        percentage: coupon.discountPercentage.toNumber(),
+        // Converted to basis points as a Decimal, so 5.50% is exactly 550.
+        bps: coupon.discountPercentage.mul(100).toNumber(),
         category: coupon.category,
       },
     });
@@ -100,6 +122,16 @@ export class OrderDraftService {
         `Coupon ${coupon.code} does not apply to any product in this order`,
         HttpStatus.UNPROCESSABLE_ENTITY,
         { couponCode: coupon.code, category: coupon.category },
+      );
+    }
+
+    // Every amount of the order is at most one of these two.
+    if (Math.max(priced.subtotalMinor, priced.totalMinor) > MAX_AMOUNT_MINOR) {
+      throw new DomainError(
+        'VALIDATION_FAILED',
+        'Order amount is too large',
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        [{ field: 'items', messages: [`order amount must not exceed ${MAX_AMOUNT_MINOR}`] }],
       );
     }
 
@@ -119,13 +151,10 @@ export class OrderDraftService {
 
   /** Advisory stock check against the stock read by `build`. Reserves nothing. */
   assertStockAvailable(draft: OrderDraft): void {
-    const short = draft.lines.find((line) => !canFulfil(line, line.quantity));
-    if (short) {
-      throw new DomainError(
-        'OUT_OF_STOCK',
-        `Not enough stock for ${short.productName}`,
-        HttpStatus.CONFLICT,
-        { productId: short.productId },
+    const short = draft.lines.filter((line) => !canFulfil(line, line.quantity));
+    if (short.length > 0) {
+      throw outOfStock(
+        short.map((line) => ({ ...line, requested: line.quantity, available: line.inStock })),
       );
     }
   }

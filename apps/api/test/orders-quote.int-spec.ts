@@ -271,6 +271,45 @@ describe('POST /orders/quote', () => {
       expect(response.body.lines).toEqual([expect.objectContaining({ quantity: 999 })]);
     });
 
+    it('rejects two entries of 500 of one product', async () => {
+      const response = await quote({
+        ...valid,
+        items: [item('prod_backorder_bookshelf', 500), item('prod_backorder_bookshelf', 500)],
+      });
+
+      expect(response.status).toBe(422);
+      expect(response.body.error.code).toBe('VALIDATION_FAILED');
+    });
+
+    it('rejects an order whose amount does not fit the money columns', async () => {
+      // 999 x 3,000,000 = 2,997,000,000 > 2,147,483,647 (int4).
+      await db.product.update({
+        where: { id: 'prod_backorder_bookshelf' },
+        data: { gbpMinor: 3_000_000 },
+      });
+
+      const response = await quote({ ...valid, items: [item('prod_backorder_bookshelf', 999)] });
+
+      expect(response.status).toBe(422);
+      expect(response.body.error).toMatchObject({
+        code: 'VALIDATION_FAILED',
+        message: expect.stringMatching(/too large/i),
+      });
+    });
+
+    it('accepts the largest amount that still fits', async () => {
+      // 1 x 1,789,569,705 + 20% VAT (357,913,941) = 2,147,483,646.
+      await db.product.update({
+        where: { id: 'prod_backorder_bookshelf' },
+        data: { gbpMinor: 1_789_569_705 },
+      });
+
+      const response = await quote({ ...valid, items: [item('prod_backorder_bookshelf', 1)] });
+
+      expect(response.status).toBe(200);
+      expect(response.body.totalMinor).toBe(2_147_483_646);
+    });
+
     it('rejects duplicates that merge to more than 999 and names the product', async () => {
       const response = await quote({
         ...valid,
@@ -429,7 +468,27 @@ describe('POST /orders/quote', () => {
       expect(response.status).toBe(409);
       expect(response.body.error).toMatchObject({
         code: 'OUT_OF_STOCK',
-        details: { productId: 'prod_last_armchair' },
+        details: { items: [{ productId: 'prod_last_armchair', requested: 2, available: 1 }] },
+      });
+    });
+
+    it('reports every short line, in request order', async () => {
+      const response = await quote({
+        email: 'alice@example.test',
+        items: [
+          item('prod_soldout_monitor', 3),
+          item('prod_oak_table'),
+          item('prod_last_armchair', 2),
+        ],
+      });
+
+      expect(response.status).toBe(409);
+      expect(response.body.error.code).toBe('OUT_OF_STOCK');
+      expect(response.body.error.details).toEqual({
+        items: [
+          { productId: 'prod_soldout_monitor', requested: 3, available: 0 },
+          { productId: 'prod_last_armchair', requested: 2, available: 1 },
+        ],
       });
     });
 
@@ -440,7 +499,10 @@ describe('POST /orders/quote', () => {
       });
 
       expect(response.status).toBe(409);
-      expect(response.body.error.code).toBe('OUT_OF_STOCK');
+      expect(response.body.error).toMatchObject({
+        code: 'OUT_OF_STOCK',
+        details: { items: [{ productId: 'prod_last_armchair', requested: 2, available: 1 }] },
+      });
     });
 
     it('accepts the last unit', async () => {
@@ -459,7 +521,9 @@ describe('POST /orders/quote', () => {
       });
 
       expect(response.status).toBe(409);
-      expect(response.body.error.details).toEqual({ productId: 'prod_soldout_monitor' });
+      expect(response.body.error.details).toEqual({
+        items: [{ productId: 'prod_soldout_monitor', requested: 1, available: 0 }],
+      });
     });
 
     it('accepts a sold-out product that allows backorder', async () => {

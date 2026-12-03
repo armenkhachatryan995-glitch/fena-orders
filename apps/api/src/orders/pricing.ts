@@ -8,8 +8,8 @@ export interface PricingLineInput {
 }
 
 export interface PricingCoupon {
-  /** Percentage as a number, for example 5.5 for 5.5%. */
-  percentage: number;
+  /** Discount in basis points: 550 = 5.5%. An integer from 1 to 10000. */
+  bps: number;
   /** null = applies to every line. */
   category: Category;
 }
@@ -36,6 +36,29 @@ export interface PricedOrder<L extends PricingLineInput = PricingLineInput> {
 const divRoundHalfUp = (numerator: number, denominator: number): number =>
   Math.floor((numerator + Math.floor(denominator / 2)) / denominator);
 
+const MAX_COUPON_BPS = 10_000;
+
+/** Guards the integer arithmetic below. These are programming errors, not user errors. */
+function assertValidInput(lines: PricingLineInput[], coupon?: PricingCoupon | null): void {
+  if (coupon && !(Number.isInteger(coupon.bps) && coupon.bps > 0 && coupon.bps <= MAX_COUPON_BPS)) {
+    throw new RangeError(
+      `Coupon discount must be an integer from 1 to ${MAX_COUPON_BPS} basis points, got ${coupon.bps}`,
+    );
+  }
+  for (const { productId, unitPriceMinor, quantity } of lines) {
+    if (!Number.isSafeInteger(unitPriceMinor) || unitPriceMinor < 0) {
+      throw new RangeError(
+        `Line ${productId}: unit price must be a non-negative integer, got ${unitPriceMinor}`,
+      );
+    }
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      throw new RangeError(
+        `Line ${productId}: quantity must be a positive integer, got ${quantity}`,
+      );
+    }
+  }
+}
+
 /**
  * Prices an order: line total, then discount, then VAT on the discounted amount.
  * Rounding happens per line, so the order totals are always the sum of the lines.
@@ -47,8 +70,8 @@ export function priceOrder<L extends PricingLineInput>(input: {
   coupon?: PricingCoupon | null;
 }): PricedOrder<L> {
   const { lines, vatRateBps, coupon } = input;
-  // Percentage as basis points so 5.5% stays an integer (550).
-  const couponBps = coupon ? Math.round(coupon.percentage * 100) : 0;
+  assertValidInput(lines, coupon);
+  const couponBps = coupon?.bps ?? 0;
   let couponApplied = false;
 
   const priced = lines.map((l): L & PricedLine => {

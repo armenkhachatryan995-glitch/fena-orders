@@ -72,6 +72,7 @@ model DiscountCoupon {
   customer           Customer  @relation(fields: [customerId], references: [id])
   code               String
   expired            Boolean   @default(false)
+  /// More than 0 and at most 100: CHECK constraint added in the coupon_percentage_check migration.
   discountPercentage Decimal   @db.Decimal(5, 2)
   /// null = applies to every line
   category           Category?

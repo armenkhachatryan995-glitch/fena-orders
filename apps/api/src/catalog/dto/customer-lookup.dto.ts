@@ -1,4 +1,11 @@
-import { COUNTRIES, CURRENCIES, type Category, type Country, type Currency } from '@fena/shared';
+import {
+  CATEGORIES,
+  COUNTRIES,
+  CURRENCIES,
+  type Category,
+  type Country,
+  type Currency,
+} from '@fena/shared';
 import { ApiProperty } from '@nestjs/swagger';
 import { COUPON_UNUSABLE_REASONS, type CouponUnusableReason } from '../coupon-rules';
 
@@ -10,7 +17,7 @@ export class CouponDto {
   discountPercentage!: number;
 
   @ApiProperty({
-    enum: ['furniture', 'electronics'],
+    enum: CATEGORIES,
     nullable: true,
     description: 'Only lines of this category are discounted. null = every line.',
   })

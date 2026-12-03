@@ -2,7 +2,9 @@ export const COUNTRIES = ['GB', 'IE'] as const;
 export type Country = (typeof COUNTRIES)[number];
 export const CURRENCIES = ['GBP', 'EUR'] as const;
 export type Currency = (typeof CURRENCIES)[number];
-export type Category = 'furniture' | 'electronics' | null;
+export const CATEGORIES = ['furniture', 'electronics'] as const;
+/** A product or coupon category; null = no category (for a coupon: every product). */
+export type Category = (typeof CATEGORIES)[number] | null;
 
 /** VAT rate per delivery country, in basis points (2000 = 20%). */
 export const VAT_RATE_BPS: Record<Country, number> = { GB: 2000, IE: 2300 };
