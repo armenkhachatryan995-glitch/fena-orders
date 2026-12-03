@@ -16,8 +16,8 @@ import {
 } from '../order-rules';
 import { QuoteCouponDto, QuoteLineDto } from './quote.dto';
 
-const ORDER_STATUSES: OrderStatus[] = ['open', 'confirmed', 'cancelled'];
-const PAYMENT_STATUSES: PaymentStatus[] = [
+export const ORDER_STATUSES: OrderStatus[] = ['open', 'confirmed', 'cancelled'];
+export const PAYMENT_STATUSES: PaymentStatus[] = [
   'pending',
   'paid',
   'expired',

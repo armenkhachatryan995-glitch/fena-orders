@@ -1,20 +1,57 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
+import { isUUID } from 'class-validator';
+import { CatalogService } from '../catalog/catalog.service';
 import { DomainError } from '../common/domain-error';
 import { PrismaService } from '../prisma/prisma.service';
+import type { OrderListDto } from './dto/list-orders.dto';
 import { ORDER_DETAIL_SELECT, OrderDto } from './dto/order-response';
 
 /** Read side of orders. */
 @Injectable()
 export class OrderQueryService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly catalog: CatalogService,
+  ) {}
 
-  /** The full order, or 404 ORDER_NOT_FOUND. */
+  /** One page of the customer's orders, newest first. 404 CUSTOMER_NOT_FOUND for an unknown email. */
+  async listForCustomer(email: string, page: number, pageSize: number): Promise<OrderListDto> {
+    const customer = await this.catalog.requireCustomer(email);
+    const where = { customerId: customer.id };
+
+    const [total, rows] = await Promise.all([
+      this.prisma.order.count({ where }),
+      this.prisma.order.findMany({
+        where,
+        // Served by the (customerId, createdAt desc) index; id breaks ties.
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        select: {
+          id: true,
+          createdAt: true,
+          totalMinor: true,
+          currency: true,
+          status: true,
+          paymentStatus: true,
+          _count: { select: { lines: true } },
+        },
+      }),
+    ]);
+
+    return {
+      data: rows.map(({ _count, ...row }) => ({ ...row, itemCount: _count.lines })),
+      meta: { page, pageSize, total },
+    };
+  }
+
+  /** The full order, or 404 ORDER_NOT_FOUND (also for an id that is not a UUID). */
   async getDetail(id: string): Promise<OrderDto> {
-    const row = await this.prisma.order.findUnique({ where: { id }, select: ORDER_DETAIL_SELECT });
+    const row = isUUID(id)
+      ? await this.prisma.order.findUnique({ where: { id }, select: ORDER_DETAIL_SELECT })
+      : null;
     if (!row) {
-      throw new DomainError('ORDER_NOT_FOUND', `Order ${id} not found`, HttpStatus.NOT_FOUND, {
-        orderId: id,
-      });
+      throw new DomainError('ORDER_NOT_FOUND', 'Order not found', HttpStatus.NOT_FOUND);
     }
     return OrderDto.fromRow(row, new Date());
   }

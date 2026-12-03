@@ -1,0 +1,72 @@
+import { CURRENCIES, type Currency, type OrderStatus, type PaymentStatus } from '@fena/shared';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
+import { IsInt, IsOptional, Max, Min } from 'class-validator';
+import { EmailQueryDto } from '../../catalog/dto/email-query.dto';
+import { ORDER_STATUSES, PAYMENT_STATUSES } from './order-response';
+
+export const DEFAULT_PAGE_SIZE = 20;
+export const MAX_PAGE_SIZE = 100;
+/** Keeps the SQL offset small enough to be meaningful (and inside an integer). */
+export const MAX_PAGE = 100_000;
+
+export class ListOrdersQueryDto extends EmailQueryDto {
+  @ApiPropertyOptional({ minimum: 1, maximum: MAX_PAGE, default: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(MAX_PAGE)
+  page: number = 1;
+
+  @ApiPropertyOptional({ minimum: 1, maximum: MAX_PAGE_SIZE, default: DEFAULT_PAGE_SIZE })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(MAX_PAGE_SIZE)
+  pageSize: number = DEFAULT_PAGE_SIZE;
+}
+
+/** One row of the order list. The full order is at `GET /orders/:id`. */
+export class OrderSummaryDto {
+  @ApiProperty({ format: 'uuid' })
+  id!: string;
+
+  @ApiProperty()
+  createdAt!: Date;
+
+  @ApiProperty({ example: 37986, description: 'Order total including VAT, minor units.' })
+  totalMinor!: number;
+
+  @ApiProperty({ enum: CURRENCIES })
+  currency!: Currency;
+
+  @ApiProperty({ enum: ORDER_STATUSES })
+  status!: OrderStatus;
+
+  @ApiProperty({ enum: PAYMENT_STATUSES })
+  paymentStatus!: PaymentStatus;
+
+  @ApiProperty({ example: 2, description: 'Number of lines (distinct products) in the order.' })
+  itemCount!: number;
+}
+
+export class PageMetaDto {
+  @ApiProperty({ example: 1 })
+  page!: number;
+
+  @ApiProperty({ example: DEFAULT_PAGE_SIZE })
+  pageSize!: number;
+
+  @ApiProperty({ example: 42, description: 'Orders of this customer in total.' })
+  total!: number;
+}
+
+export class OrderListDto {
+  @ApiProperty({ type: [OrderSummaryDto] })
+  data!: OrderSummaryDto[];
+
+  @ApiProperty({ type: PageMetaDto })
+  meta!: PageMetaDto;
+}

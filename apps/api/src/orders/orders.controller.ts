@@ -1,4 +1,14 @@
-import { Body, Controller, HttpCode, HttpStatus, Post, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Query,
+  Res,
+} from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiConflictResponse,
@@ -14,9 +24,11 @@ import type { Response } from 'express';
 import { IDEMPOTENCY_KEY_HEADER, IdempotencyKey } from '../common/idempotency';
 import { CreateOrderService } from './create-order.service';
 import { CreateOrderDto } from './dto/create-order.dto';
+import { ListOrdersQueryDto, OrderListDto } from './dto/list-orders.dto';
 import { OrderDto } from './dto/order-response';
 import { QuoteDto } from './dto/quote.dto';
 import { OrderDraftService } from './order-draft.service';
+import { OrderQueryService } from './order-query.service';
 
 @ApiTags('orders')
 @Controller('orders')
@@ -24,7 +36,30 @@ export class OrdersController {
   constructor(
     private readonly drafts: OrderDraftService,
     private readonly createOrder: CreateOrderService,
+    private readonly orders: OrderQueryService,
   ) {}
+
+  @Get()
+  @ApiOperation({ summary: "A customer's orders, newest first" })
+  @ApiOkResponse({ type: OrderListDto })
+  @ApiNotFoundResponse({ description: 'CUSTOMER_NOT_FOUND: no customer with this email.' })
+  @ApiUnprocessableEntityResponse({ description: 'VALIDATION_FAILED.' })
+  list(@Query() query: ListOrdersQueryDto): Promise<OrderListDto> {
+    return this.orders.listForCustomer(query.email, query.page, query.pageSize);
+  }
+
+  @Get(':id')
+  @ApiOperation({
+    summary: 'Full order with statuses, payment attempts, refund and email state',
+    description:
+      '`availableActions` and `secondsUntilExpiry` are computed by the server at the time of ' +
+      'the request; clients poll this endpoint instead of deriving them.',
+  })
+  @ApiOkResponse({ type: OrderDto })
+  @ApiNotFoundResponse({ description: 'ORDER_NOT_FOUND.' })
+  detail(@Param('id') id: string): Promise<OrderDto> {
+    return this.orders.getDetail(id);
+  }
 
   @Post('quote')
   @HttpCode(HttpStatus.OK)
