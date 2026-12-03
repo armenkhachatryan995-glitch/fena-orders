@@ -10,5 +10,6 @@ import { OrdersController } from './orders.controller';
   imports: [CatalogModule, OutboxModule],
   controllers: [OrdersController],
   providers: [OrderDraftService, CreateOrderService, OrderQueryService],
+  exports: [OrderQueryService],
 })
 export class OrdersModule {}

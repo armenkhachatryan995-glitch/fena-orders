@@ -1,0 +1,54 @@
+import type { PaymentStatus } from '@fena/shared';
+import type { DbClient } from '../prisma/db-client';
+
+/**
+ * ONE CLOCK. Whether an unpaid order can still be paid or must expire is
+ * decided by the database clock (`now()`), never by the clock of an API or
+ * worker instance: instances can disagree about the time, but they share one
+ * database. The two transitions out of `pending` are mirror conditions on the
+ * same row, so exactly one of them can match:
+ *
+ *   pay:    "paymentStatus" = 'pending' AND "expiresAt" >  now()
+ *   expire: "paymentStatus" = 'pending' AND "expiresAt" <= now()
+ *
+ * Each is a single UPDATE that checks and changes the row under its row lock;
+ * the loser waits, re-checks `paymentStatus` and matches nothing. `now()` is
+ * the start time of the transaction, so every statement of one transaction
+ * sees the same moment.
+ */
+
+export interface PaidOrder {
+  customerId: string;
+  paidAt: Date;
+}
+
+/** Marks the order paid and confirmed if it is still payable; null when it is not. */
+export async function markPaidIfPayable(tx: DbClient, orderId: string): Promise<PaidOrder | null> {
+  const rows = await tx.$queryRaw<PaidOrder[]>`
+    UPDATE "Order"
+    SET "paymentStatus" = 'paid', "status" = 'confirmed', "paidAt" = now(), "updatedAt" = now()
+    WHERE "id" = ${orderId} AND "paymentStatus" = 'pending' AND "expiresAt" > now()
+    RETURNING "customerId", "paidAt"`;
+  return rows[0] ?? null;
+}
+
+export interface PaymentState {
+  paymentStatus: PaymentStatus;
+  /** `"expiresAt" <= now()` on the database clock. */
+  deadlinePassed: boolean;
+}
+
+/**
+ * Reads the payment state on the database clock and locks the order row until
+ * the transaction ends, so the state cannot change under the caller. Null when
+ * the order does not exist.
+ */
+export async function lockPaymentState(
+  tx: DbClient,
+  orderId: string,
+): Promise<PaymentState | null> {
+  const rows = await tx.$queryRaw<PaymentState[]>`
+    SELECT "paymentStatus"::text AS "paymentStatus", "expiresAt" <= now() AS "deadlinePassed"
+    FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
+  return rows[0] ?? null;
+}

@@ -3,10 +3,11 @@ import { CatalogModule } from './catalog/catalog.module';
 import { ConfigModule } from './config/config.module';
 import { HealthController } from './health/health.controller';
 import { OrdersModule } from './orders/orders.module';
+import { PaymentsModule } from './payments/payments.module';
 import { PrismaModule } from './prisma/prisma.module';
 
 @Module({
-  imports: [ConfigModule, PrismaModule, CatalogModule, OrdersModule],
+  imports: [ConfigModule, PrismaModule, CatalogModule, OrdersModule, PaymentsModule],
   controllers: [HealthController],
 })
 export class AppModule {}

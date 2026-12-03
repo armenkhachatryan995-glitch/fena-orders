@@ -1,0 +1,125 @@
+import type { AddressInfo } from 'node:net';
+import type { INestApplication } from '@nestjs/common';
+import request from 'supertest';
+import { createTestApp } from './helpers/app';
+import { closeDb, db, resetDb } from './helpers/db';
+
+/**
+ * Real parallel HTTP requests against a listening server. Every assertion
+ * holds for any interleaving, so the tests are deterministic without sleeps
+ * or hooks into the service.
+ */
+describe('POST /orders/:id/payments under concurrency', () => {
+  let app: INestApplication;
+  let baseUrl: string;
+  let keyCounter = 0;
+
+  beforeAll(async () => {
+    app = await createTestApp();
+    await app.listen(0);
+    const { port } = app.getHttpServer().address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${port}`;
+  });
+
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  afterAll(async () => {
+    await app.close();
+    await closeDb();
+  });
+
+  const newKey = () => `pay-race-key-${++keyCounter}`;
+  const place = async () => {
+    const response = await request(baseUrl)
+      .post('/orders')
+      .set('Idempotency-Key', newKey())
+      .send({
+        email: 'alice@example.test',
+        items: [{ productId: 'prod_oak_table', quantity: 1 }],
+        couponCode: 'SOFA20',
+      });
+    expect(response.status).toBe(201);
+    return response.body.id as string;
+  };
+  const pay = (orderId: string, outcome: 'succeed' | 'fail', key = newKey()) =>
+    request(baseUrl)
+      .post(`/orders/${orderId}/payments`)
+      .set('Idempotency-Key', key)
+      .send({ outcome });
+  const statuses = (responses: { status: number }[]) =>
+    responses.map((response) => response.status).sort();
+
+  /** What one successful payment, and only one, leaves behind. */
+  const expectPaidExactlyOnce = async (orderId: string) => {
+    const order = await db.order.findUniqueOrThrow({ where: { id: orderId } });
+    expect(order).toMatchObject({ paymentStatus: 'paid', status: 'confirmed' });
+    expect(await db.paymentAttempt.count({ where: { outcome: 'succeeded' } })).toBe(1);
+    const alice = await db.customer.findUniqueOrThrow({ where: { id: 'cus_alice' } });
+    expect(alice.completedOrdersCount).toBe(1);
+    expect(await db.emailNotification.count()).toBe(1);
+    expect(await db.outboxEvent.count({ where: { type: 'order.paid' } })).toBe(1);
+  };
+
+  it('pays an order exactly once for 5 simultaneous payments with different keys', async () => {
+    const orderId = await place();
+
+    const responses = await Promise.all(Array.from({ length: 5 }, () => pay(orderId, 'succeed')));
+
+    expect(statuses(responses)).toEqual([201, 409, 409, 409, 409]);
+    for (const response of responses.filter(({ status }) => status === 409)) {
+      expect(response.body.error.code).toBe('ORDER_NOT_PAYABLE');
+    }
+    await expectPaidExactlyOnce(orderId);
+    expect(await db.paymentAttempt.count()).toBe(1);
+  });
+
+  it('records one attempt for 5 simultaneous payments with the same key', async () => {
+    const orderId = await place();
+    const key = newKey();
+
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, () => pay(orderId, 'succeed', key)),
+    );
+
+    expect(statuses(responses)).toEqual([200, 200, 200, 200, 201]);
+    expect(new Set(responses.map((response) => response.body.attempt.id as string)).size).toBe(1);
+    await expectPaidExactlyOnce(orderId);
+    expect(await db.paymentAttempt.count()).toBe(1);
+  });
+
+  it('records one failed attempt for 5 simultaneous declines with the same key', async () => {
+    const orderId = await place();
+    const key = newKey();
+
+    const responses = await Promise.all(Array.from({ length: 5 }, () => pay(orderId, 'fail', key)));
+
+    expect(statuses(responses)).toEqual([200, 200, 200, 200, 201]);
+    expect(new Set(responses.map((response) => response.body.attempt.id as string)).size).toBe(1);
+    expect(await db.paymentAttempt.count()).toBe(1);
+    const order = await db.order.findUniqueOrThrow({ where: { id: orderId } });
+    expect(order.paymentStatus).toBe('pending');
+  });
+
+  it('never records a decline after the payment when both arrive together', async () => {
+    const orderId = await place();
+
+    const responses = await Promise.all([
+      ...Array.from({ length: 4 }, () => pay(orderId, 'fail')),
+      ...Array.from({ length: 3 }, () => pay(orderId, 'succeed')),
+    ]);
+
+    // A decline either came first (201) or found the order paid (409).
+    const successes = responses.slice(4);
+    expect(statuses(successes)).toEqual([201, 409, 409]);
+    const declines = responses.slice(0, 4);
+    const recorded = declines.filter(({ status }) => status === 201).length;
+    for (const response of declines.filter(({ status }) => status !== 201)) {
+      expect(response.status).toBe(409);
+      expect(response.body.error.code).toBe('ORDER_NOT_PAYABLE');
+    }
+    expect(await db.paymentAttempt.count({ where: { outcome: 'failed' } })).toBe(recorded);
+    await expectPaidExactlyOnce(orderId);
+  });
+});

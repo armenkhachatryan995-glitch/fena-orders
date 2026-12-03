@@ -5,6 +5,7 @@ import type { DbClient } from '../prisma/db-client';
 /** Events the relay turns into queue jobs. */
 export interface OutboxPayloads {
   'order.created': { orderId: string; expiresAt: string };
+  'order.paid': { orderId: string };
 }
 export type OutboxEventType = keyof OutboxPayloads;
 

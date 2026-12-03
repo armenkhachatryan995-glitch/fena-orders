@@ -28,6 +28,14 @@ export const PAYMENT_STATUSES: PaymentStatus[] = [
 /** Latest payment attempts shown on an order. */
 export const MAX_PAYMENT_ATTEMPTS_SHOWN = 20;
 
+/** The columns a `PaymentAttemptDto` is built from. */
+export const PAYMENT_ATTEMPT_SELECT = {
+  id: true,
+  outcome: true,
+  failureReason: true,
+  createdAt: true,
+} satisfies Prisma.PaymentAttemptSelect;
+
 /** The columns an `OrderDto` is built from. Nothing else is read. */
 export const ORDER_DETAIL_SELECT = {
   id: true,
@@ -65,7 +73,7 @@ export const ORDER_DETAIL_SELECT = {
   paymentAttempts: {
     orderBy: { createdAt: 'desc' },
     take: MAX_PAYMENT_ATTEMPTS_SHOWN,
-    select: { id: true, outcome: true, failureReason: true, createdAt: true },
+    select: PAYMENT_ATTEMPT_SELECT,
   },
   refund: { select: { status: true, amountMinor: true, requestedAt: true, completedAt: true } },
   emails: {
