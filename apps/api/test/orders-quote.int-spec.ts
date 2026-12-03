@@ -201,11 +201,13 @@ describe('POST /orders/quote', () => {
     });
 
     it('saves nothing', async () => {
-      await quote({
+      const response = await quote({
         email: 'alice@example.test',
         items: [item('prod_oak_table', 2)],
         couponCode: 'SOFA20',
       });
+
+      expect(response.status).toBe(200);
 
       const table = await db.product.findUniqueOrThrow({ where: { id: 'prod_oak_table' } });
       const coupon = await db.discountCoupon.findUniqueOrThrow({
