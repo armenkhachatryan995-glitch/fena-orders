@@ -397,8 +397,17 @@ describe('order expiry', () => {
       const started = await createTestWorker({ start: true });
       await started.close(); // the job worker is still connecting
 
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      expect(await running()).toEqual(before);
+      // Short-lived timers of other libraries come and go; a leak stays.
+      await waitFor(
+        async () => {
+          const now = await running();
+          const settled =
+            now.redisConnections === before.redisConnections && now.timers <= before.timers;
+          return settled ? true : undefined;
+        },
+        5_000,
+        'the stopped worker to leave no timer and no Redis connection',
+      );
     });
 
     it('lets the expiry job in flight finish when the worker shuts down', async () => {
