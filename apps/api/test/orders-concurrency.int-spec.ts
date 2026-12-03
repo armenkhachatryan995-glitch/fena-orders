@@ -1,13 +1,20 @@
 import type { AddressInfo } from 'node:net';
 import type { INestApplication } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import request from 'supertest';
 import { createTestApp } from './helpers/app';
 import { closeDb, db, resetDb } from './helpers/db';
+import { releaseTogether } from './helpers/locks';
 
 /**
- * Real parallel HTTP requests against a listening server. Every assertion
- * holds for any interleaving, so the tests are deterministic without sleeps
- * or hooks into the service.
+ * Real parallel HTTP requests against a listening server, with no sleeps and
+ * no hooks into the service. Every assertion holds for any interleaving, so a
+ * correct implementation always passes.
+ *
+ * Firing requests together does not by itself prove that they overlapped: a
+ * broken guard could pass by luck. The tests under "proven overlap" therefore
+ * hold the contended row locked until every request is waiting on it (see
+ * `releaseTogether`), which makes the race certain rather than likely.
  */
 describe('POST /orders under concurrency', () => {
   let app: INestApplication;
@@ -148,5 +155,87 @@ describe('POST /orders under concurrency', () => {
     expect(await stockOf('prod_usb_cable')).toBe(90); // 100 - 10
     expect(await stockOf('prod_desk_lamp')).toBe(30); // 40 - 10
     expect(await db.outboxEvent.count()).toBe(10);
+  });
+
+  describe('proven overlap', () => {
+    const lockProduct = (id: string) =>
+      Prisma.sql`SELECT 1 FROM "Product" WHERE "id" = ${id} FOR UPDATE`;
+
+    it('sells the last unit once to 5 orders that all wait on the product row', async () => {
+      const responses = await releaseTogether(lockProduct('prod_last_armchair'), 5, () =>
+        Promise.all(EMAILS.map((email) => create({ email, items: [item('prod_last_armchair')] }))),
+      );
+
+      expect(statuses(responses)).toEqual([201, 409, 409, 409, 409]);
+      for (const response of responses.filter(({ status }) => status === 409)) {
+        expect(response.body.error.code).toBe('OUT_OF_STOCK');
+      }
+      expect(await stockOf('prod_last_armchair')).toBe(0);
+      expect(await db.order.count()).toBe(1);
+      expect(await db.outboxEvent.count()).toBe(1);
+    });
+
+    it('gives a coupon to one of 5 orders that all wait on the coupon row', async () => {
+      // A different product each, so the coupon row is the only row they share.
+      const products = [
+        'prod_oak_table',
+        'prod_velvet_sofa',
+        'prod_headphones',
+        'prod_usb_cable',
+        'prod_desk_lamp',
+      ];
+      const before = await Promise.all(products.map(stockOf));
+      const lockCoupon = Prisma.sql`
+        SELECT 1 FROM "DiscountCoupon"
+        WHERE "customerId" = 'cus_alice' AND "code" = 'WELCOME10' FOR UPDATE`;
+
+      const responses = await releaseTogether(lockCoupon, 5, () =>
+        Promise.all(
+          products.map((productId) =>
+            create({
+              email: 'alice@example.test',
+              items: [item(productId)],
+              couponCode: 'WELCOME10',
+            }),
+          ),
+        ),
+      );
+
+      expect(statuses(responses)).toEqual([201, 409, 409, 409, 409]);
+      for (const response of responses.filter(({ status }) => status === 409)) {
+        expect(response.body.error.code).toBe('COUPON_ALREADY_USED');
+      }
+      const winner = responses.findIndex(({ status }) => status === 201);
+      const coupon = await db.discountCoupon.findUniqueOrThrow({
+        where: { customerId_code: { customerId: 'cus_alice', code: 'WELCOME10' } },
+      });
+      expect(coupon.reservedByOrderId).toBe(responses[winner]!.body.id);
+      // Only the winner keeps its stock; the losers gave theirs back.
+      const after = await Promise.all(products.map(stockOf));
+      expect(after).toEqual(before.map((stock, index) => (index === winner ? stock - 1 : stock)));
+      expect(await db.order.count()).toBe(1);
+      expect(await db.outboxEvent.count()).toBe(1);
+    });
+
+    it('accepts one of two different requests that share an idempotency key', async () => {
+      const key = newKey();
+      const quantities = [1, 2];
+
+      const responses = await releaseTogether(lockProduct('prod_oak_table'), 2, () =>
+        Promise.all(
+          quantities.map((quantity) =>
+            create({ email: 'alice@example.test', items: [item('prod_oak_table', quantity)] }, key),
+          ),
+        ),
+      );
+
+      expect(statuses(responses)).toEqual([201, 409]);
+      const winner = responses.findIndex(({ status }) => status === 201);
+      expect(responses[1 - winner]!.body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+      expect(await db.order.count()).toBe(1);
+      expect(await db.outboxEvent.count()).toBe(1);
+      // Seed stock 12: taken once, by the winner only.
+      expect(await stockOf('prod_oak_table')).toBe(12 - quantities[winner]!);
+    });
   });
 });

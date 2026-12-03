@@ -1,13 +1,20 @@
 import type { AddressInfo } from 'node:net';
 import type { INestApplication } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import request from 'supertest';
 import { createTestApp } from './helpers/app';
 import { closeDb, db, resetDb } from './helpers/db';
+import { releaseTogether } from './helpers/locks';
 
 /**
- * Real parallel HTTP requests against a listening server. Every assertion
- * holds for any interleaving, so the tests are deterministic without sleeps
- * or hooks into the service.
+ * Real parallel HTTP requests against a listening server, with no sleeps and
+ * no hooks into the service. Every assertion holds for any interleaving, so a
+ * correct implementation always passes.
+ *
+ * Firing requests together does not by itself prove that they overlapped: a
+ * broken guard could pass by luck. The tests under "proven overlap" therefore
+ * hold the contended row locked until every request is waiting on it (see
+ * `releaseTogether`), which makes the race certain rather than likely.
  */
 describe('POST /orders/:id/payments under concurrency', () => {
   let app: INestApplication;
@@ -121,5 +128,45 @@ describe('POST /orders/:id/payments under concurrency', () => {
     }
     expect(await db.paymentAttempt.count({ where: { outcome: 'failed' } })).toBe(recorded);
     await expectPaidExactlyOnce(orderId);
+  });
+
+  describe('proven overlap', () => {
+    const lockOrder = (id: string) =>
+      Prisma.sql`SELECT 1 FROM "Order" WHERE "id" = ${id} FOR UPDATE`;
+
+    it('pays once when 5 payments all wait on the order row', async () => {
+      const orderId = await place();
+
+      const responses = await releaseTogether(lockOrder(orderId), 5, () =>
+        Promise.all(Array.from({ length: 5 }, () => pay(orderId, 'succeed'))),
+      );
+
+      expect(statuses(responses)).toEqual([201, 409, 409, 409, 409]);
+      for (const response of responses.filter(({ status }) => status === 409)) {
+        expect(response.body.error.code).toBe('ORDER_NOT_PAYABLE');
+      }
+      await expectPaidExactlyOnce(orderId);
+      expect(await db.paymentAttempt.count()).toBe(1);
+    });
+
+    it('records one attempt when a payment and a decline share an idempotency key', async () => {
+      const orderId = await place();
+      const key = newKey();
+
+      const [success, decline] = await releaseTogether(lockOrder(orderId), 2, () =>
+        Promise.all([pay(orderId, 'succeed', key), pay(orderId, 'fail', key)]),
+      );
+
+      expect(statuses([success, decline])).toEqual([201, 409]);
+      const [winner, loser] = success.status === 201 ? [success, decline] : [decline, success];
+      expect(loser.body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+      expect(await db.paymentAttempt.count()).toBe(1);
+      // The order is in the state the one recorded attempt leads to.
+      const order = await db.order.findUniqueOrThrow({ where: { id: orderId } });
+      expect(order.paymentStatus).toBe(winner === success ? 'paid' : 'pending');
+      expect(await db.outboxEvent.count({ where: { type: 'order.paid' } })).toBe(
+        winner === success ? 1 : 0,
+      );
+    });
   });
 });
