@@ -6,6 +6,8 @@ export interface ValidationDetail {
   /** Dotted path of the invalid property, for example `items.0.quantity`. */
   field: string;
   messages: string[];
+  /** Set when the problem concerns one product of the basket. */
+  productId?: string;
 }
 
 function flatten(errors: ValidationError[], parentPath = ''): ValidationDetail[] {

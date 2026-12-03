@@ -15,9 +15,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { NormalizeEmail } from '../../common/normalize-email';
-
-export const MAX_ORDER_ITEMS = 50;
-export const MAX_ITEM_QUANTITY = 999;
+import { MAX_ITEM_QUANTITY, MAX_ORDER_ITEMS, normalizeCouponCode } from '../order-input';
 
 export class OrderItemDto {
   @ApiProperty({ example: 'prod_oak_table' })
@@ -47,7 +45,9 @@ export class CreateOrderDto {
     type: [OrderItemDto],
     minItems: 1,
     maxItems: MAX_ORDER_ITEMS,
-    description: 'Entries with the same product are merged by summing their quantities.',
+    description:
+      'Entries with the same product are merged by summing their quantities; ' +
+      `the merged quantity must not exceed ${MAX_ITEM_QUANTITY}.`,
   })
   @IsArray()
   @ArrayMinSize(1)
@@ -60,10 +60,12 @@ export class CreateOrderDto {
     type: String,
     nullable: true,
     example: 'SOFA20',
-    description: 'One of the customer coupons.',
+    description: 'One of the customer coupons. Letter case and surrounding spaces are ignored.',
   })
   @IsOptional()
-  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? normalizeCouponCode(value) : value,
+  )
   @IsString()
   @IsNotEmpty()
   @MaxLength(64)

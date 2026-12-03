@@ -166,6 +166,21 @@ describe('POST /orders/quote', () => {
       expect(response.body).toMatchObject({ currency: 'GBP', discountMinor: 6980 });
     });
 
+    it('treats coupon codes as case-insensitive', async () => {
+      const response = await quote({
+        email: 'alice@example.test',
+        items: [item('prod_oak_table')],
+        couponCode: ' sofa20 ',
+      });
+
+      expect(response.status).toBe(200);
+      // Oak table: 34900, 20% off = 6980.
+      expect(response.body).toMatchObject({
+        coupon: { code: 'SOFA20' },
+        discountMinor: 6980,
+      });
+    });
+
     it('merges duplicate products by summing their quantities', async () => {
       const response = await quote({
         email: 'alice@example.test',
@@ -244,6 +259,37 @@ describe('POST /orders/quote', () => {
       const response = await quote({ ...valid, items: [item('prod_backorder_bookshelf', 999)] });
 
       expect(response.status).toBe(200);
+    });
+
+    it('accepts duplicates that merge to exactly 999', async () => {
+      const response = await quote({
+        ...valid,
+        items: [item('prod_backorder_bookshelf', 500), item('prod_backorder_bookshelf', 499)],
+      });
+
+      expect(response.status).toBe(200);
+      expect(response.body.lines).toEqual([expect.objectContaining({ quantity: 999 })]);
+    });
+
+    it('rejects duplicates that merge to more than 999 and names the product', async () => {
+      const response = await quote({
+        ...valid,
+        items: [
+          item('prod_oak_table', 1),
+          item('prod_backorder_bookshelf', 500),
+          item('prod_backorder_bookshelf', 500),
+        ],
+      });
+
+      expect(response.status).toBe(422);
+      expect(response.body.error.code).toBe('VALIDATION_FAILED');
+      expect(response.body.error.details).toEqual([
+        {
+          field: 'items',
+          messages: [expect.stringContaining('999')],
+          productId: 'prod_backorder_bookshelf',
+        },
+      ]);
     });
 
     it('rejects a fractional quantity', () =>

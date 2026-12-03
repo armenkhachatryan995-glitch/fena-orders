@@ -7,13 +7,8 @@ import { canFulfil, priceFor } from '../catalog/product-rules';
 import { DomainError } from '../common/domain-error';
 import type { DbClient } from '../prisma/db-client';
 import { PrismaService } from '../prisma/prisma.service';
+import { type NormalizedOrderInput, type OrderInput, normalizeOrderInput } from './order-input';
 import { type PricedLine, priceOrder } from './pricing';
-
-export interface OrderDraftInput {
-  email: string;
-  items: { productId: string; quantity: number }[];
-  couponCode?: string | null;
-}
 
 export interface DraftCoupon {
   id: string;
@@ -63,7 +58,7 @@ export class OrderDraftService {
   ) {}
 
   /** Price preview: builds the draft and checks stock. Saves and reserves nothing. */
-  async quote(input: OrderDraftInput): Promise<OrderDraft> {
+  async quote(input: OrderInput): Promise<OrderDraft> {
     const draft = await this.build(input, this.prisma);
     this.assertStockAvailable(draft);
     return draft;
@@ -75,13 +70,18 @@ export class OrderDraftService {
    * Stock is not checked here: see `assertStockAvailable` for the advisory
    * check; order creation guards stock with its own conditional update.
    */
-  async build(input: OrderDraftInput, db: DbClient): Promise<OrderDraft> {
+  async build(input: OrderInput, db: DbClient): Promise<OrderDraft> {
+    return this.buildNormalized(normalizeOrderInput(input), db);
+  }
+
+  /** `build` for a request that is already in canonical form. */
+  async buildNormalized(input: NormalizedOrderInput, db: DbClient): Promise<OrderDraft> {
     const customer = await this.catalog.requireCustomer(input.email, db);
     const currency = customer.orderCurrency;
     const deliveryCountry = customer.deliveryCountry;
     const vatRateBps = VAT_RATE_BPS[deliveryCountry];
 
-    const products = await this.loadProducts(this.mergeItems(input.items), currency, db);
+    const products = await this.loadProducts(input.items, currency, db);
     const coupon = input.couponCode
       ? await this.loadCoupon(customer.id, input.couponCode, db)
       : null;
@@ -130,23 +130,14 @@ export class OrderDraftService {
     }
   }
 
-  /** One entry per product, quantities summed, first-appearance order kept. */
-  private mergeItems(items: OrderDraftInput['items']): Map<string, number> {
-    const quantities = new Map<string, number>();
-    for (const { productId, quantity } of items) {
-      quantities.set(productId, (quantities.get(productId) ?? 0) + quantity);
-    }
-    return quantities;
-  }
-
   private async loadProducts(
-    quantities: Map<string, number>,
+    items: NormalizedOrderInput['items'],
     currency: Currency,
     db: DbClient,
   ): Promise<DraftProduct[]> {
     // Bounded: the request DTO allows at most 50 items.
     const rows = await db.product.findMany({
-      where: { id: { in: [...quantities.keys()] } },
+      where: { id: { in: items.map((item) => item.productId) } },
       select: {
         id: true,
         name: true,
@@ -159,7 +150,7 @@ export class OrderDraftService {
     });
     const byId = new Map(rows.map((row) => [row.id, row]));
 
-    return [...quantities].map(([productId, quantity]) => {
+    return items.map(({ productId, quantity }) => {
       const product = byId.get(productId);
       if (!product) {
         throw new DomainError(
