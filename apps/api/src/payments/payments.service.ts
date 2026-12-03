@@ -1,6 +1,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import { DomainError } from '../common/domain-error';
+import { replayOrRethrow } from '../common/idempotency';
 import type { PaymentAttemptDto } from '../orders/dto/order-response';
 import { PAYMENT_ATTEMPT_SELECT } from '../orders/order-detail-select';
 import { OrderQueryService } from '../orders/order-query.service';
@@ -8,6 +9,7 @@ import { type PaymentState, lockPaymentState, markPaidIfPayable } from '../order
 import { OutboxService } from '../outbox/outbox.service';
 import type { DbClient } from '../prisma/db-client';
 import { PrismaService } from '../prisma/prisma.service';
+import { WRITE_TRANSACTION_OPTIONS } from '../prisma/write-transaction';
 import type { PaymentRequestOutcome, PaymentResultDto } from './dto/pay.dto';
 
 export const ORDER_CONFIRMATION_EMAIL = 'order_confirmation';
@@ -48,18 +50,17 @@ export class PaymentsService {
 
     let attempt: PaymentAttemptDto;
     try {
-      attempt = await this.prisma.$transaction((tx) =>
-        outcome === 'succeed'
-          ? this.succeed(tx, orderId, idempotencyKey)
-          : this.decline(tx, orderId, idempotencyKey),
+      attempt = await this.prisma.$transaction(
+        (tx) =>
+          outcome === 'succeed'
+            ? this.succeed(tx, orderId, idempotencyKey)
+            : this.decline(tx, orderId, idempotencyKey),
+        WRITE_TRANSACTION_OPTIONS,
       );
     } catch (error) {
-      // Another request with the same key may have committed after the lookup
-      // above. This one then fails on the unique key (Prisma P2002) or because
-      // the winner has just paid the order. Whatever the failure, a stored
-      // attempt for this key decides the answer.
-      const winner = await this.findReplay(idempotencyKey, orderId, outcome);
-      if (!winner) throw error;
+      const winner = await replayOrRethrow(error, () =>
+        this.findReplay(idempotencyKey, orderId, outcome),
+      );
       return this.result(orderId, winner, false);
     }
     return this.result(orderId, attempt, true);

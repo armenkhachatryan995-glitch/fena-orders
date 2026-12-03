@@ -2,9 +2,11 @@ import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { byProductId } from '../catalog/stock-lock-order';
 import { ENV, type Env } from '../config/config.module';
 import { DomainError } from '../common/domain-error';
+import { replayOrRethrow } from '../common/idempotency';
 import { OutboxService } from '../outbox/outbox.service';
 import type { DbClient } from '../prisma/db-client';
 import { PrismaService } from '../prisma/prisma.service';
+import { WRITE_TRANSACTION_OPTIONS } from '../prisma/write-transaction';
 import type { OrderDto } from './dto/order-response';
 import { type OrderDraft, OrderDraftService, outOfStock } from './order-draft.service';
 import {
@@ -14,10 +16,6 @@ import {
   normalizeOrderInput,
 } from './order-input';
 import { OrderQueryService } from './order-query.service';
-
-/** Limits for the create transaction: wait for a connection, then run. */
-const TRANSACTION_MAX_WAIT_MS = 5_000;
-const TRANSACTION_TIMEOUT_MS = 10_000;
 
 export interface CreateOrderResult {
   order: OrderDto;
@@ -51,15 +49,12 @@ export class CreateOrderService {
     try {
       orderId = await this.prisma.$transaction(
         (tx) => this.createInTransaction(tx, normalized, idempotencyKey, requestHash),
-        { maxWait: TRANSACTION_MAX_WAIT_MS, timeout: TRANSACTION_TIMEOUT_MS },
+        WRITE_TRANSACTION_OPTIONS,
       );
     } catch (error) {
-      // Another request with the same key may have committed after the lookup
-      // above. This one then fails on the unique key (Prisma P2002), or earlier
-      // on stock or the coupon that the winner has just taken. Whatever the
-      // failure, a stored order for this key decides the answer.
-      const winnerId = await this.findReplay(idempotencyKey, requestHash);
-      if (!winnerId) throw error;
+      const winnerId = await replayOrRethrow(error, () =>
+        this.findReplay(idempotencyKey, requestHash),
+      );
       return { order: await this.orders.getDetail(winnerId), created: false };
     }
     return { order: await this.orders.getDetail(orderId), created: true };
@@ -91,14 +86,18 @@ export class CreateOrderService {
     idempotencyKey: string,
     requestHash: string,
   ): Promise<string> {
-    // 1. Validate and price inside the transaction.
+    // 1. One clock: the payment deadline is set on the database clock, the
+    //    same clock that later decides between paying and expiring.
+    const [{ expiresAt }] = await tx.$queryRaw<[{ expiresAt: Date }]>`
+      SELECT now() + ${this.env.ORDER_EXPIRY_SECONDS}::int * interval '1 second' AS "expiresAt"`;
+
+    // 2. Validate and price inside the transaction.
     const draft = await this.drafts.buildNormalized(input, tx);
 
-    // 2. Reserve stock.
+    // 3. Reserve stock.
     await this.reserveStock(tx, draft);
 
-    // 3. The order with its lines: a snapshot of prices, VAT rate and coupon.
-    const expiresAt = new Date(Date.now() + this.env.ORDER_EXPIRY_SECONDS * 1000);
+    // 4. The order with its lines: a snapshot of prices, VAT rate and coupon.
     const order = await tx.order.create({
       data: {
         customerId: draft.customer.id,
@@ -134,7 +133,7 @@ export class CreateOrderService {
       select: { id: true },
     });
 
-    // 4. Reserve the coupon. The draft saw it free, but another order of the
+    // 5. Reserve the coupon. The draft saw it free, but another order of the
     //    same customer may have taken it since; the WHERE clause lets one win.
     if (draft.coupon) {
       const { count } = await tx.discountCoupon.updateMany({
@@ -151,7 +150,7 @@ export class CreateOrderService {
       }
     }
 
-    // 5. Same transaction: the expiry job of a committed order cannot be lost.
+    // 6. Same transaction: the expiry job of a committed order cannot be lost.
     await this.outbox.add(tx, 'order.created', {
       orderId: order.id,
       expiresAt: expiresAt.toISOString(),

@@ -30,7 +30,7 @@ describe('POST /orders/:id/payments under concurrency', () => {
     await closeDb();
   });
 
-  const newKey = () => `pay-race-key-${++keyCounter}`;
+  const newKey = () => `payment-race-key-${++keyCounter}`;
   const place = async () => {
     const response = await request(baseUrl)
       .post('/orders')

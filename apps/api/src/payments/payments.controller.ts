@@ -11,7 +11,11 @@ import {
   ApiUnprocessableEntityResponse,
 } from '@nestjs/swagger';
 import type { Response } from 'express';
-import { IDEMPOTENCY_KEY_HEADER, IdempotencyKey } from '../common/idempotency';
+import {
+  IDEMPOTENCY_KEY_FORMAT,
+  IDEMPOTENCY_KEY_HEADER,
+  IdempotencyKey,
+} from '../common/idempotency';
 import { PayDto, PaymentResultDto } from './dto/pay.dto';
 import { PaymentsService } from './payments.service';
 
@@ -32,7 +36,7 @@ export class PaymentsController {
   @ApiHeader({
     name: IDEMPOTENCY_KEY_HEADER,
     required: true,
-    description: 'Unique per payment attempt: 8 to 128 letters, digits, "_" or "-" (a UUID fits).',
+    description: `Unique per payment attempt: ${IDEMPOTENCY_KEY_FORMAT}.`,
   })
   @ApiCreatedResponse({ type: PaymentResultDto, description: 'The attempt was recorded.' })
   @ApiOkResponse({ type: PaymentResultDto, description: 'Replay: the attempt recorded earlier.' })

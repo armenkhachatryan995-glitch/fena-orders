@@ -31,7 +31,7 @@ describe('POST /orders under concurrency', () => {
   });
 
   const EMAILS = ['alice', 'brian', 'chloe', 'dmitri', 'emma'].map((n) => `${n}@example.test`);
-  const newKey = () => `race-key-${++keyCounter}`;
+  const newKey = () => `order-race-key-${++keyCounter}`;
   const create = (body: object, key = newKey()) =>
     request(baseUrl).post('/orders').set('Idempotency-Key', key).send(body);
   const item = (productId: string, quantity = 1) => ({ productId, quantity });

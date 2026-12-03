@@ -21,13 +21,18 @@ describe('POST /orders', () => {
     await closeDb();
   });
 
-  const newKey = () => `test-key-${++keyCounter}`;
+  const newKey = () => `order-create-key-${++keyCounter}`;
   const create = (body: unknown, key: string | null = newKey()) => {
     const call = request(app.getHttpServer()).post('/orders');
     if (key !== null) void call.set('Idempotency-Key', key);
     return call.send(body as object);
   };
   const item = (productId: string, quantity = 1) => ({ productId, quantity });
+  /** The database clock in milliseconds: the clock that decides payment and expiry. */
+  const dbNow = async () => {
+    const [row] = await db.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`;
+    return row!.now.getTime();
+  };
   const stockOf = async (id: string) =>
     (await db.product.findUniqueOrThrow({ where: { id } })).inStock;
   const coupon = (customerId: string, code: string) =>
@@ -41,9 +46,9 @@ describe('POST /orders', () => {
 
   describe('a new order', () => {
     it('is created open and pending, priced like the quote', async () => {
-      const before = Date.now();
+      const before = await dbNow();
       const response = await create(aliceBasket);
-      const after = Date.now();
+      const after = await dbNow();
 
       expect(response.status).toBe(201);
       // Oak table (furniture): 34900, 20% off = 6980, net 27920, VAT 20% = 5584.
@@ -52,7 +57,7 @@ describe('POST /orders', () => {
         id: expect.stringMatching(/^[0-9a-f-]{36}$/),
         status: 'open',
         paymentStatus: 'pending',
-        customer: { name: 'Alice Carter', email: 'alice@example.test' },
+        customer: { name: 'Alice Carter' },
         currency: 'GBP',
         deliveryCountry: 'GB',
         vatRateBps: 2000,
@@ -100,6 +105,39 @@ describe('POST /orders', () => {
       expect(expiresAt).toBeLessThanOrEqual(after + expirySeconds * 1000);
       expect(response.body.secondsUntilExpiry).toBeGreaterThanOrEqual(expirySeconds - 2);
       expect(response.body.secondsUntilExpiry).toBeLessThanOrEqual(expirySeconds);
+    });
+
+    it('takes expiresAt from the database clock, not from the clock of the API instance', async () => {
+      const before = await dbNow();
+      // This instance believes it is a day earlier than the database does.
+      const skewed = jest.spyOn(Date, 'now').mockImplementation(() => before - 86_400_000);
+      const response = await (async () => {
+        try {
+          return await create(aliceBasket);
+        } finally {
+          skewed.mockRestore();
+        }
+      })();
+      const after = await dbNow();
+
+      expect(response.status).toBe(201);
+      const expirySeconds = Number(TEST_ENV.ORDER_EXPIRY_SECONDS);
+      const expiresAt = new Date(response.body.expiresAt as string).getTime();
+      expect(expiresAt).toBeGreaterThanOrEqual(before + expirySeconds * 1000 - 1);
+      expect(expiresAt).toBeLessThanOrEqual(after + expirySeconds * 1000);
+      const [event] = await db.outboxEvent.findMany();
+      expect(event!.payload).toMatchObject({ expiresAt: response.body.expiresAt });
+    });
+
+    it("does not return the customer's email, which identifies the customer", async () => {
+      const key = newKey();
+      const response = await create(aliceBasket, key);
+      const replay = await create(aliceBasket, key);
+
+      expect(response.body.customer).toEqual({ name: 'Alice Carter' });
+      expect(JSON.stringify(response.body)).not.toContain('alice@example.test');
+      expect(replay.status).toBe(200);
+      expect(JSON.stringify(replay.body)).not.toContain('alice@example.test');
     });
 
     it('has the same lines and totals as the quote for the same input', async () => {
@@ -222,15 +260,39 @@ describe('POST /orders', () => {
       expect(await db.order.count()).toBe(0);
     });
 
-    it('answers 422 VALIDATION_FAILED for a malformed key', async () => {
-      const response = await create(aliceBasket, 'short');
+    it.each(['short', 'fifteen-chars-x', 'sixteen chars !!'])(
+      'answers 422 VALIDATION_FAILED for the malformed or too short key %p',
+      async (key) => {
+        const response = await create(aliceBasket, key);
 
-      expect(response.status).toBe(422);
-      expect(response.body.error).toMatchObject({
-        code: 'VALIDATION_FAILED',
-        details: [expect.objectContaining({ field: 'Idempotency-Key' })],
-      });
-      expect(await db.order.count()).toBe(0);
+        expect(response.status).toBe(422);
+        expect(response.body.error).toMatchObject({
+          code: 'VALIDATION_FAILED',
+          details: [expect.objectContaining({ field: 'Idempotency-Key' })],
+        });
+        expect(await db.order.count()).toBe(0);
+      },
+    );
+
+    it('accepts a key of 16 characters', async () => {
+      const response = await create(aliceBasket, 'sixteen-chars-xx');
+
+      expect(response.status).toBe(201);
+    });
+
+    it('does not remember a failed request: the same key works once stock is back', async () => {
+      const key = newKey();
+      const basket = { email: 'alice@example.test', items: [item('prod_last_armchair', 2)] };
+      const refused = await create(basket, key);
+      expect(refused.status).toBe(409);
+      expect(refused.body.error.code).toBe('OUT_OF_STOCK');
+      await db.product.update({ where: { id: 'prod_last_armchair' }, data: { inStock: 5 } });
+
+      const retried = await create(basket, key);
+
+      expect(retried.status).toBe(201);
+      expect(await db.order.count()).toBe(1);
+      expect(await stockOf('prod_last_armchair')).toBe(3);
     });
 
     it('returns the same order with 200 when the request is repeated', async () => {

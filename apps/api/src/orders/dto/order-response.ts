@@ -18,12 +18,13 @@ import {
 } from '../order-rules';
 import { QuoteCouponDto, QuoteLineDto } from './quote.dto';
 
+/**
+ * Only the name. The email identifies the customer everywhere else, so an
+ * order, which anyone holding its id can read, must not reveal it.
+ */
 export class OrderCustomerDto {
   @ApiProperty({ example: 'Alice Carter' })
   name!: string;
-
-  @ApiProperty({ example: 'alice@example.test' })
-  email!: string;
 }
 
 export class PaymentAttemptDto {
@@ -54,6 +55,7 @@ export class OrderRefundDto {
   completedAt!: Date | null;
 }
 
+/** The raw send error is not part of it: a mail server error can name internal hosts. */
 export class OrderEmailDto {
   @ApiProperty({ example: 'order_confirmation' })
   type!: string;
@@ -66,9 +68,6 @@ export class OrderEmailDto {
 
   @ApiProperty({ type: Date, nullable: true })
   sentAt!: Date | null;
-
-  @ApiProperty({ type: String, nullable: true, description: 'Why the last attempt failed.' })
-  lastError!: string | null;
 }
 
 /**

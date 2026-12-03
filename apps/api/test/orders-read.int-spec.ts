@@ -26,7 +26,7 @@ describe('reading orders', () => {
   const place = async (email: string, items: object[], couponCode?: string) => {
     const response = await request(app.getHttpServer())
       .post('/orders')
-      .set('Idempotency-Key', `read-key-${++keyCounter}`)
+      .set('Idempotency-Key', `order-read-key-${++keyCounter}`)
       .send({ email, items, couponCode });
     expect(response.status).toBe(201);
     return response.body as { id: string; expiresAt: string; [field: string]: unknown };
@@ -315,9 +315,20 @@ describe('reading orders', () => {
           status: 'failed',
           attempts: 2,
           sentAt: null,
-          lastError: 'SMTP down',
         },
       ]);
+      // The raw mail server error can name internal hosts: it is not public.
+      expect(JSON.stringify(response.body)).not.toContain('SMTP down');
+    });
+
+    it("does not return the customer's email: the order id is the only thing needed to read it", async () => {
+      const created = await place('alice@example.test', basket);
+
+      const response = await get(`/orders/${created.id}`);
+
+      expect(response.status).toBe(200);
+      expect(response.body.customer).toEqual({ name: 'Alice Carter' });
+      expect(JSON.stringify(response.body)).not.toContain('alice@example.test');
     });
 
     it('shows the refund and offers no action while it is pending', async () => {
@@ -366,7 +377,7 @@ describe('reading orders', () => {
     it.each([
       ['an unknown id', '2f1c9a52-7d1b-4c7e-9d59-0c8f6c0e2a11'],
       ['an id that is not a UUID', 'not-a-uuid'],
-      ['an idempotency key instead of an id', 'read-key-1'],
+      ['an idempotency key instead of an id', 'order-read-key-1'],
     ])('answers 404 ORDER_NOT_FOUND for %s', async (_name, id) => {
       await place('alice@example.test', basket);
 

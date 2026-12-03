@@ -21,7 +21,11 @@ import {
   ApiUnprocessableEntityResponse,
 } from '@nestjs/swagger';
 import type { Response } from 'express';
-import { IDEMPOTENCY_KEY_HEADER, IdempotencyKey } from '../common/idempotency';
+import {
+  IDEMPOTENCY_KEY_FORMAT,
+  IDEMPOTENCY_KEY_HEADER,
+  IdempotencyKey,
+} from '../common/idempotency';
 import { CreateOrderService } from './create-order.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { ListOrdersQueryDto, OrderListDto } from './dto/list-orders.dto';
@@ -92,7 +96,7 @@ export class OrdersController {
   @ApiHeader({
     name: IDEMPOTENCY_KEY_HEADER,
     required: true,
-    description: 'Unique per order attempt: 8 to 128 letters, digits, "_" or "-" (a UUID fits).',
+    description: `Unique per order attempt: ${IDEMPOTENCY_KEY_FORMAT}.`,
   })
   @ApiCreatedResponse({ type: OrderDto, description: 'The order was created.' })
   @ApiOkResponse({ type: OrderDto, description: 'Replay: the order created earlier.' })

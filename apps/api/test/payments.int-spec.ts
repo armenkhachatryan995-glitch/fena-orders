@@ -35,7 +35,7 @@ describe('POST /orders/:id/payments', () => {
   });
 
   type Outcome = 'succeed' | 'fail';
-  const newKey = () => `pay-key-${++keyCounter}`;
+  const newKey = () => `payment-test-key-${++keyCounter}`;
   const item = (productId: string, quantity = 1) => ({ productId, quantity });
   /** Places an order through the API and returns the response body. */
   const place = async (
@@ -95,6 +95,19 @@ describe('POST /orders/:id/payments', () => {
 
       expect(response.body.order).toEqual(detail.body);
     });
+
+    it.each<Outcome>(['succeed', 'fail'])(
+      "does not return the customer's email (%s)",
+      async (outcome) => {
+        const order = await place();
+
+        const response = await pay(order.id, outcome);
+
+        expect(response.status).toBe(201);
+        expect(response.body.order.customer).toEqual({ name: 'Alice Carter' });
+        expect(JSON.stringify(response.body)).not.toContain('alice@example.test');
+      },
+    );
 
     it('stores the paid order and one succeeded attempt', async () => {
       const order = await place();
@@ -344,14 +357,18 @@ describe('POST /orders/:id/payments', () => {
       expect(await db.paymentAttempt.count()).toBe(0);
     });
 
-    it('answers 422 VALIDATION_FAILED for a malformed key', async () => {
-      const order = await place();
+    it.each(['short', 'fifteen-chars-x'])(
+      'answers 422 VALIDATION_FAILED for the too short key %p',
+      async (key) => {
+        const order = await place();
 
-      const response = await pay(order.id, 'succeed', 'short');
+        const response = await pay(order.id, 'succeed', key);
 
-      expect(response.status).toBe(422);
-      expect(response.body.error.code).toBe('VALIDATION_FAILED');
-    });
+        expect(response.status).toBe(422);
+        expect(response.body.error.code).toBe('VALIDATION_FAILED');
+        expect(await db.paymentAttempt.count()).toBe(0);
+      },
+    );
 
     it('replays the successful payment with 200: one attempt, counted once', async () => {
       const order = await place();

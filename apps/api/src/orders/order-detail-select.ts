@@ -29,7 +29,7 @@ export const ORDER_DETAIL_SELECT = {
   totalMinor: true,
   expiresAt: true,
   paidAt: true,
-  customer: { select: { name: true, email: true } },
+  customer: { select: { name: true } },
   lines: {
     orderBy: { position: 'asc' },
     select: {
@@ -53,7 +53,7 @@ export const ORDER_DETAIL_SELECT = {
   refund: { select: { status: true, amountMinor: true, requestedAt: true, completedAt: true } },
   emails: {
     orderBy: { type: 'asc' },
-    select: { type: true, status: true, attempts: true, sentAt: true, lastError: true },
+    select: { type: true, status: true, attempts: true, sentAt: true },
   },
 } satisfies Prisma.OrderSelect;
 
