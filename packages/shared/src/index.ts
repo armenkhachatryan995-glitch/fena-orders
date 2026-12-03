@@ -26,5 +26,8 @@ export const ERROR_CODES = [
   'IDEMPOTENCY_KEY_REQUIRED',
   'IDEMPOTENCY_KEY_REUSED',
   'VALIDATION_FAILED',
+  // Emitted by the exception filter for framework and unexpected errors.
+  'NOT_FOUND',
+  'INTERNAL_ERROR',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
