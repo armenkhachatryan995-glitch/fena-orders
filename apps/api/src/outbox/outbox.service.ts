@@ -6,6 +6,7 @@ import type { DbClient } from '../prisma/db-client';
 export interface OutboxPayloads {
   'order.created': { orderId: string; expiresAt: string };
   'order.paid': { orderId: string };
+  'refund.requested': { orderId: string };
 }
 export type OutboxEventType = keyof OutboxPayloads;
 

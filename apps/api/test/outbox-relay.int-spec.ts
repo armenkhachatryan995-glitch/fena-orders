@@ -1,0 +1,281 @@
+import { getQueueToken } from '@nestjs/bullmq';
+import type { TestingModule } from '@nestjs/testing';
+import { Prisma } from '@prisma/client';
+import type { Queue } from 'bullmq';
+import { OutboxRelayService } from '../src/outbox/outbox-relay.service';
+import { QUEUE } from '../src/queues/queue-names';
+import { closeDb, db, resetDb } from './helpers/db';
+import { closeQueues, resetQueues, testQueues, waitFor } from './helpers/queues';
+import { createTestWorker } from './helpers/worker';
+
+/**
+ * The relay against real Postgres and Redis. The worker is built but not
+ * started, so nothing polls in the background: every `tick()` is the test's.
+ */
+describe('outbox relay', () => {
+  let worker: TestingModule;
+  let relay: OutboxRelayService;
+  let expiryQueue: Queue;
+  let orderCounter = 0;
+
+  beforeAll(async () => {
+    worker = await createTestWorker();
+    relay = worker.get(OutboxRelayService);
+    expiryQueue = worker.get<Queue>(getQueueToken(QUEUE.orderExpiry));
+  });
+
+  beforeEach(async () => {
+    await resetDb();
+    await resetQueues();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  afterAll(async () => {
+    await worker.close();
+    await closeQueues();
+    await closeDb();
+  });
+
+  const newOrderId = () => `00000000-0000-4000-8000-${String(++orderCounter).padStart(12, '0')}`;
+  const inTenMinutes = () => new Date(Date.now() + 600_000).toISOString();
+
+  /** Inserts `order.created` events, oldest first, and returns their order ids. */
+  const addCreatedEvents = async (count: number): Promise<string[]> => {
+    const orderIds = Array.from({ length: count }, newOrderId);
+    const base = Date.now() - count * 1_000;
+    await db.outboxEvent.createMany({
+      data: orderIds.map((orderId, index) => ({
+        type: 'order.created',
+        payload: { orderId, expiresAt: inTenMinutes() },
+        createdAt: new Date(base + index * 1_000),
+      })),
+    });
+    return orderIds;
+  };
+  const unpublished = () => db.outboxEvent.count({ where: { publishedAt: null } });
+  const jobCount = () => testQueues()[QUEUE.orderExpiry].getJobCountByTypes('delayed', 'waiting');
+
+  it('turns an unpublished order.created row into a delayed expiry job', async () => {
+    const [orderId] = await addCreatedEvents(1);
+
+    await expect(relay.tick()).resolves.toBe(1);
+
+    const job = await testQueues()[QUEUE.orderExpiry].getJob(`expire-${orderId}`);
+    expect(job).toBeDefined();
+    expect(await job?.getState()).toBe('delayed');
+    expect(job?.data).toMatchObject({ orderId });
+    expect(job?.opts).toMatchObject({ attempts: 5, backoff: { type: 'exponential', delay: 1000 } });
+    expect(job?.opts.delay).toBeGreaterThan(590_000);
+    expect(job?.opts.delay).toBeLessThanOrEqual(600_000);
+    // Module defaults: finished jobs are trimmed, failed jobs are kept.
+    expect(job?.opts).toMatchObject({
+      removeOnComplete: { age: 86_400, count: 1_000 },
+      removeOnFail: false,
+    });
+
+    const row = await db.outboxEvent.findFirstOrThrow();
+    expect(row.publishedAt).toBeInstanceOf(Date);
+  });
+
+  it('routes order.paid and refund.requested to their queues', async () => {
+    const orderId = newOrderId();
+    await db.outboxEvent.createMany({
+      data: [
+        { type: 'order.paid', payload: { orderId } },
+        { type: 'refund.requested', payload: { orderId } },
+      ],
+    });
+
+    await expect(relay.tick()).resolves.toBe(2);
+
+    // No processor yet: the jobs wait in their queues.
+    const email = await testQueues()[QUEUE.email].getJob(`email-${orderId}`);
+    expect(email?.opts).toMatchObject({ attempts: 3, backoff: { type: 'exponential', delay: 0 } });
+    expect(await email?.getState()).toBe('waiting');
+    const refund = await testQueues()[QUEUE.refund].getJob(`refund-${orderId}`);
+    expect(await refund?.getState()).toBe('waiting');
+  });
+
+  it('publishes nothing new on a second tick', async () => {
+    await addCreatedEvents(1);
+
+    await relay.tick();
+    await expect(relay.tick()).resolves.toBe(0);
+
+    expect(await jobCount()).toBe(1);
+  });
+
+  it('adds one job when the same event is published twice', async () => {
+    const [orderId] = await addCreatedEvents(1);
+    await relay.tick();
+    // The relay crashed after adding the job and before marking the row.
+    await db.outboxEvent.updateMany({ data: { publishedAt: null } });
+
+    await expect(relay.tick()).resolves.toBe(1);
+
+    expect(await jobCount()).toBe(1);
+    expect(await testQueues()[QUEUE.orderExpiry].getJob(`expire-${orderId}`)).toBeDefined();
+  });
+
+  it('publishes 100 rows once each when two relays tick in parallel', async () => {
+    const secondWorker = await createTestWorker();
+    try {
+      const secondRelay = secondWorker.get(OutboxRelayService);
+      const adds = [
+        jest.spyOn(expiryQueue, 'add'),
+        jest.spyOn(secondWorker.get<Queue>(getQueueToken(QUEUE.orderExpiry)), 'add'),
+      ];
+      const orderIds = await addCreatedEvents(100);
+
+      // Batches of 50: keep ticking on both until the table is drained.
+      let published = 0;
+      for (let round = 0; round < 10 && (await unpublished()) > 0; round++) {
+        const counts = await Promise.all([relay.tick(), secondRelay.tick()]);
+        published += counts[0] + counts[1];
+      }
+
+      expect(published).toBe(100);
+      expect(await unpublished()).toBe(0);
+      // A row claimed by one relay is never also published by the other.
+      const addedIds = adds.flatMap((add) => add.mock.calls.map(([, , opts]) => opts?.jobId));
+      expect(addedIds).toHaveLength(100);
+      expect(new Set(addedIds)).toEqual(new Set(orderIds.map((id) => `expire-${id}`)));
+      expect(await jobCount()).toBe(100);
+    } finally {
+      await secondWorker.close();
+    }
+  });
+
+  it('skips rows another relay holds instead of waiting for them', async () => {
+    const orderIds = await addCreatedEvents(6);
+    const held = orderIds.slice(0, 2).map((id) => `expire-${id}`);
+
+    // Another relay is in the middle of its tick: it holds the 2 oldest rows.
+    const publishedMeanwhile = await db.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<unknown[]>(Prisma.sql`
+        SELECT "id" FROM "OutboxEvent" ORDER BY "createdAt" LIMIT 2 FOR UPDATE`);
+      expect(locked).toHaveLength(2);
+      // Returns while the rows are still locked: it did not wait for them.
+      return relay.tick();
+    });
+
+    expect(publishedMeanwhile).toBe(4);
+    expect(await unpublished()).toBe(2);
+    for (const jobId of held) {
+      expect(await testQueues()[QUEUE.orderExpiry].getJob(jobId)).toBeUndefined();
+    }
+    // Released (that relay failed): the next tick delivers them.
+    await expect(relay.tick()).resolves.toBe(2);
+    expect(await jobCount()).toBe(6);
+  });
+
+  it('leaves a row unpublished when its enqueue fails and publishes the rest', async () => {
+    const [first, second, third] = await addCreatedEvents(3);
+    const realAdd = expiryQueue.add.bind(expiryQueue);
+    jest
+      .spyOn(expiryQueue, 'add')
+      .mockImplementation((name, data, opts) =>
+        opts?.jobId === `expire-${second}`
+          ? Promise.reject(new Error('Redis said no'))
+          : realAdd(name, data, opts),
+      );
+
+    await expect(relay.tick()).resolves.toBe(2);
+
+    const pending = await db.outboxEvent.findMany({ where: { publishedAt: null } });
+    expect(pending.map(({ payload }) => (payload as { orderId: string }).orderId)).toEqual([
+      second,
+    ]);
+    for (const orderId of [first, third]) {
+      expect(await testQueues()[QUEUE.orderExpiry].getJob(`expire-${orderId}`)).toBeDefined();
+    }
+
+    // Redis is back: the next tick picks the row up.
+    jest.restoreAllMocks();
+    await expect(relay.tick()).resolves.toBe(1);
+    expect(await unpublished()).toBe(0);
+    expect(await jobCount()).toBe(3);
+  });
+
+  it('leaves an event it cannot route unpublished without blocking the batch', async () => {
+    await db.outboxEvent.createMany({
+      data: [
+        { type: 'order.teleported', payload: { orderId: newOrderId() }, createdAt: new Date(0) },
+        { type: 'order.created', payload: { orderId: 'no-deadline' }, createdAt: new Date(1) },
+      ],
+    });
+    await addCreatedEvents(2);
+
+    await expect(relay.tick()).resolves.toBe(2);
+
+    const pending = await db.outboxEvent.findMany({
+      where: { publishedAt: null },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(pending.map(({ type }) => type)).toEqual(['order.teleported', 'order.created']);
+    expect(await jobCount()).toBe(2);
+  });
+
+  describe('started worker', () => {
+    it('polls on its own and delivers a new row within a few intervals', async () => {
+      const started = await createTestWorker({ start: true });
+      try {
+        const [orderId] = await addCreatedEvents(1);
+
+        // OUTBOX_POLL_MS is 100 in the test environment.
+        await waitFor(
+          async () =>
+            (await testQueues()[QUEUE.orderExpiry].getJob(`expire-${orderId}`)) ?? undefined,
+          5_000,
+          'the relay to publish the event',
+        );
+        await waitFor(
+          async () => ((await unpublished()) === 0 ? true : undefined),
+          5_000,
+          'the row',
+        );
+      } finally {
+        await started.close();
+      }
+    });
+
+    it('lets the tick in flight finish when the worker shuts down', async () => {
+      const started = await createTestWorker({ start: true });
+      let closed = false;
+      try {
+        const queue = started.get<Queue>(getQueueToken(QUEUE.orderExpiry));
+        const realAdd = queue.add.bind(queue);
+        let enqueueStarted!: () => void;
+        const enqueueing = new Promise<void>((resolve) => (enqueueStarted = resolve));
+        jest.spyOn(queue, 'add').mockImplementation(async (name, data, opts) => {
+          enqueueStarted();
+          await new Promise((resolve) => setTimeout(resolve, 500)); // a slow Redis
+          return realAdd(name, data, opts);
+        });
+        const [orderId] = await addCreatedEvents(1);
+        await enqueueing;
+
+        await started.close(); // SIGTERM arrives in the middle of the tick
+        closed = true;
+
+        expect(await testQueues()[QUEUE.orderExpiry].getJob(`expire-${orderId}`)).toBeDefined();
+        expect(await unpublished()).toBe(0);
+      } finally {
+        if (!closed) await started.close();
+      }
+    });
+
+    it('stops polling after shutdown', async () => {
+      const started = await createTestWorker({ start: true });
+      await started.close();
+
+      await addCreatedEvents(1);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+
+      expect(await unpublished()).toBe(1);
+    });
+  });
+});

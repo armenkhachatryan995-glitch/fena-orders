@@ -53,7 +53,7 @@ const processors = (graph: ModuleGraph): unknown[] =>
   );
 
 /** Background work: these run in the worker process and nowhere else. */
-const WORKER_ONLY_PROVIDERS: string[] = [];
+const WORKER_ONLY_PROVIDERS: string[] = ['OutboxRelayService'];
 
 describe('process separation', () => {
   const api = moduleGraph(AppModule);
