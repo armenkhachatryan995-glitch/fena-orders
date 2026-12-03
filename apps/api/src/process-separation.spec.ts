@@ -53,7 +53,12 @@ const processors = (graph: ModuleGraph): unknown[] =>
   );
 
 /** Background work: these run in the worker process and nowhere else. */
-const WORKER_ONLY_PROVIDERS: string[] = ['OutboxRelayService'];
+const WORKER_ONLY_PROVIDERS: string[] = [
+  'OutboxRelayService',
+  'ExpiryService',
+  'ExpiryProcessor',
+  'ExpirySweep',
+];
 
 describe('process separation', () => {
   const api = moduleGraph(AppModule);
@@ -66,6 +71,7 @@ describe('process separation', () => {
 
   it('registers no job processor, relay or sweep in the API process', () => {
     expect(processors(api)).toEqual([]);
+    expect(processors(worker)).not.toEqual([]);
     for (const name of WORKER_ONLY_PROVIDERS) {
       expect(providerNames(api)).not.toContain(name);
     }

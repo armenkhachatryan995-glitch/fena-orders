@@ -25,6 +25,14 @@ export async function closeQueues(): Promise<void> {
   queues = undefined;
 }
 
+/** Connections that Redis has open right now, from every client. */
+export async function redisConnectionCount(): Promise<number> {
+  const client = await testQueues()[QUEUE.orderExpiry].client;
+  const connected = /^connected_clients:(\d+)/m.exec(await client.info());
+  if (!connected) throw new Error('Redis INFO did not report connected_clients');
+  return Number(connected[1]);
+}
+
 /** Polls until `check` returns a value that is not undefined; fails after `timeoutMs`. */
 export async function waitFor<T>(
   check: () => Promise<T | undefined>,

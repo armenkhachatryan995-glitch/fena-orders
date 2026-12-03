@@ -4,6 +4,7 @@ import type { Prisma } from '@prisma/client';
 import { CatalogService, type CustomerSummary } from '../catalog/catalog.service';
 import { couponUnusableReason } from '../catalog/coupon-rules';
 import { canFulfil, priceFor } from '../catalog/product-rules';
+import { outOfStock } from '../catalog/stock.service';
 import { DomainError } from '../common/domain-error';
 import type { DbClient } from '../prisma/db-client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -42,24 +43,6 @@ export interface OrderDraft {
 
 /** Money columns are 32-bit integers. */
 const MAX_AMOUNT_MINOR = 2_147_483_647;
-
-/** 409 OUT_OF_STOCK listing every line that cannot be fulfilled. */
-export function outOfStock(
-  lines: { productId: string; productName: string; requested: number; available: number }[],
-): DomainError {
-  return new DomainError(
-    'OUT_OF_STOCK',
-    `Not enough stock for ${lines.map((line) => line.productName).join(', ')}`,
-    HttpStatus.CONFLICT,
-    {
-      items: lines.map(({ productId, requested, available }) => ({
-        productId,
-        requested,
-        available: Math.max(available, 0),
-      })),
-    },
-  );
-}
 
 /** A draft line before pricing. */
 type DraftProduct = Omit<

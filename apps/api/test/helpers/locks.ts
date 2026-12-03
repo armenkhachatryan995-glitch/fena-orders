@@ -14,6 +14,22 @@ async function blockedBackends(): Promise<number> {
 }
 
 /**
+ * Resolves once `waiters` database backends are blocked on a lock; fails when
+ * that does not happen within the limit.
+ */
+export async function waitForBlocked(waiters: number): Promise<void> {
+  const deadline = Date.now() + WAIT_LIMIT_MS;
+  let blocked = await blockedBackends();
+  while (blocked < waiters) {
+    if (Date.now() > deadline) {
+      throw new Error(`Only ${blocked} of ${waiters} requests were waiting for the lock`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    blocked = await blockedBackends();
+  }
+}
+
+/**
  * Makes requests overlap for certain instead of hoping that they do.
  *
  * Locks one row (`lockRow` must be a `SELECT ... FOR UPDATE` of an existing
@@ -40,15 +56,7 @@ export async function releaseTogether<T>(
       pending = start();
       pending.catch(() => undefined); // reported by the caller's await below
 
-      const deadline = Date.now() + WAIT_LIMIT_MS;
-      let blocked = await blockedBackends();
-      while (blocked < waiters) {
-        if (Date.now() > deadline) {
-          throw new Error(`Only ${blocked} of ${waiters} requests were waiting for the lock`);
-        }
-        await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-        blocked = await blockedBackends();
-      }
+      await waitForBlocked(waiters);
     },
     { timeout: WAIT_LIMIT_MS * 2 },
   );

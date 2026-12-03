@@ -1,0 +1,448 @@
+import type { INestApplication } from '@nestjs/common';
+import type { TestingModule } from '@nestjs/testing';
+import type { Job } from 'bullmq';
+import request from 'supertest';
+import { ENV } from '../src/config/config.module';
+import { loadEnv } from '../src/config/env';
+import { ExpiryProcessor } from '../src/expiry/expiry.processor';
+import { ExpiryService } from '../src/expiry/expiry.service';
+import { ExpirySweep } from '../src/expiry/expiry.sweep';
+import { PrismaService } from '../src/prisma/prisma.service';
+import { QUEUE } from '../src/queues/queue-names';
+import { createTestApp } from './helpers/app';
+import { closeDb, db, resetDb } from './helpers/db';
+import { setDeadline, stockOf } from './helpers/orders';
+import {
+  closeQueues,
+  redisConnectionCount,
+  resetQueues,
+  testQueues,
+  waitFor,
+} from './helpers/queues';
+import { createTestWorker } from './helpers/worker';
+
+/** Seed stock of the two products every test order contains. */
+const OAK_TABLE_STOCK = 12;
+const HEADPHONES_STOCK = 30;
+
+/**
+ * Time is driven by moving `expiresAt` in the database, never by waiting out
+ * a real payment window. The worker of the outer block is built but not
+ * started; the "started worker" block boots real ones.
+ */
+describe('order expiry', () => {
+  let app: INestApplication;
+  let worker: TestingModule;
+  let expiry: ExpiryService;
+  let sweep: ExpirySweep;
+  let keyCounter = 0;
+
+  beforeAll(async () => {
+    app = await createTestApp();
+    worker = await createTestWorker();
+    expiry = worker.get(ExpiryService);
+    sweep = worker.get(ExpirySweep);
+  });
+
+  beforeEach(async () => {
+    await resetDb();
+    await resetQueues();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  afterAll(async () => {
+    await worker.close();
+    await app.close();
+    await closeQueues();
+    await closeDb();
+  });
+
+  const newKey = () => `expiry-test-key-${++keyCounter}`;
+  /**
+   * 2 oak tables and 3 headphones for Alice. The first order of a test holds
+   * her single-use furniture coupon; pass `coupon: false` for further orders.
+   */
+  const place = async (target: INestApplication = app, { coupon = true } = {}): Promise<string> => {
+    const response = await request(target.getHttpServer())
+      .post('/orders')
+      .set('Idempotency-Key', newKey())
+      .send({
+        email: 'alice@example.test',
+        items: [
+          { productId: 'prod_oak_table', quantity: 2 },
+          { productId: 'prod_headphones', quantity: 3 },
+        ],
+        ...(coupon ? { couponCode: 'SOFA20' } : {}),
+      });
+    expect(response.status).toBe(201);
+    return response.body.id as string;
+  };
+  const placeOverdue = async (millisecondsAgo = 1_000, coupon = true): Promise<string> => {
+    const orderId = await place(app, { coupon });
+    await setDeadline(orderId, -millisecondsAgo);
+    return orderId;
+  };
+  const pay = async (orderId: string): Promise<void> => {
+    const response = await request(app.getHttpServer())
+      .post(`/orders/${orderId}/payments`)
+      .set('Idempotency-Key', newKey())
+      .send({ outcome: 'succeed' });
+    expect(response.status).toBe(201);
+  };
+  const order = (id: string) => db.order.findUniqueOrThrow({ where: { id } });
+  const alice = () => db.customer.findUniqueOrThrow({ where: { id: 'cus_alice' } });
+  const coupon = () =>
+    db.discountCoupon.findFirstOrThrow({ where: { customerId: 'cus_alice', code: 'SOFA20' } });
+  const reserved = (orders: number) => ({
+    table: OAK_TABLE_STOCK - 2 * orders,
+    headphones: HEADPHONES_STOCK - 3 * orders,
+  });
+  const stock = async () => ({
+    table: await stockOf('prod_oak_table'),
+    headphones: await stockOf('prod_headphones'),
+  });
+
+  describe('expireOrder', () => {
+    it('expires an overdue pending order and gives back stock and coupon', async () => {
+      const orderId = await placeOverdue();
+      expect(await stock()).toEqual(reserved(1));
+      expect((await coupon()).reservedByOrderId).toBe(orderId);
+
+      await expect(expiry.expireOrder(orderId)).resolves.toBe('expired');
+
+      expect(await order(orderId)).toMatchObject({
+        paymentStatus: 'expired',
+        status: 'cancelled',
+        paidAt: null,
+      });
+      expect(await stock()).toEqual(reserved(0));
+      expect(await coupon()).toMatchObject({ reservedByOrderId: null, usedAt: null });
+      expect(await alice()).toMatchObject({ abandonedOrdersCount: 1, completedOrdersCount: 0 });
+    });
+
+    it('frees the coupon for the next order of the customer', async () => {
+      const orderId = await placeOverdue();
+      await expiry.expireOrder(orderId);
+
+      const nextOrderId = await place();
+
+      expect((await coupon()).reservedByOrderId).toBe(nextOrderId);
+    });
+
+    it('does nothing the second time', async () => {
+      const orderId = await placeOverdue();
+
+      await expect(expiry.expireOrder(orderId)).resolves.toBe('expired');
+      await expect(expiry.expireOrder(orderId)).resolves.toBe('not_pending');
+
+      expect(await stock()).toEqual(reserved(0));
+      expect((await alice()).abandonedOrdersCount).toBe(1);
+    });
+
+    it('does nothing to a paid order, even after its deadline', async () => {
+      const orderId = await place();
+      await pay(orderId);
+      await setDeadline(orderId, -1_000);
+
+      await expect(expiry.expireOrder(orderId)).resolves.toBe('not_pending');
+
+      expect(await order(orderId)).toMatchObject({ paymentStatus: 'paid', status: 'confirmed' });
+      expect(await stock()).toEqual(reserved(1));
+      expect((await coupon()).reservedByOrderId).toBe(orderId);
+      expect(await alice()).toMatchObject({ abandonedOrdersCount: 0, completedOrdersCount: 1 });
+    });
+
+    it('does nothing to a pending order that is not due yet', async () => {
+      const orderId = await place();
+
+      await expect(expiry.expireOrder(orderId)).resolves.toBe('not_due');
+
+      expect(await order(orderId)).toMatchObject({ paymentStatus: 'pending', status: 'open' });
+      expect(await stock()).toEqual(reserved(1));
+      expect((await coupon()).reservedByOrderId).toBe(orderId);
+      expect((await alice()).abandonedOrdersCount).toBe(0);
+    });
+
+    it('reports an order that does not exist', async () => {
+      await expect(expiry.expireOrder('00000000-0000-4000-8000-000000000000')).resolves.toBe(
+        'not_found',
+      );
+    });
+
+    it('changes nothing when a step after the status change fails', async () => {
+      const orderId = await placeOverdue();
+      // Make the last step of the transaction (the customer counter) fail.
+      await db.$executeRaw`ALTER TABLE "Customer" ADD CONSTRAINT "no_abandoned" CHECK ("abandonedOrdersCount" = 0) NOT VALID`;
+      try {
+        await expect(expiry.expireOrder(orderId)).rejects.toThrow();
+      } finally {
+        await db.$executeRaw`ALTER TABLE "Customer" DROP CONSTRAINT "no_abandoned"`;
+      }
+
+      // Rolled back as a whole: still pending, stock and coupon still held.
+      expect(await order(orderId)).toMatchObject({ paymentStatus: 'pending', status: 'open' });
+      expect(await stock()).toEqual(reserved(1));
+      expect((await coupon()).reservedByOrderId).toBe(orderId);
+      // And it can still expire once the fault is gone.
+      await expect(expiry.expireOrder(orderId)).resolves.toBe('expired');
+    });
+  });
+
+  describe('expiry job', () => {
+    const jobFor = (orderId: string) => ({ data: { orderId } }) as Job<{ orderId: string }>;
+
+    it('expires the order when the job fires after the deadline', async () => {
+      const orderId = await placeOverdue();
+
+      await expect(worker.get(ExpiryProcessor).process(jobFor(orderId))).resolves.toBe('expired');
+
+      expect((await order(orderId)).paymentStatus).toBe('expired');
+    });
+
+    it('fails, so that BullMQ retries it, when the job fires before the deadline', async () => {
+      const orderId = await place();
+
+      await expect(worker.get(ExpiryProcessor).process(jobFor(orderId))).rejects.toThrow(
+        /not due/i,
+      );
+
+      expect((await order(orderId)).paymentStatus).toBe('pending');
+    });
+
+    it('succeeds without doing anything when the order was paid', async () => {
+      const orderId = await place();
+      await pay(orderId);
+
+      await expect(worker.get(ExpiryProcessor).process(jobFor(orderId))).resolves.toBe(
+        'not_pending',
+      );
+    });
+  });
+
+  describe('sweep', () => {
+    it('expires every overdue pending order and nothing else', async () => {
+      const overdue = [
+        await placeOverdue(1_000, false),
+        await placeOverdue(1_000, false),
+        await placeOverdue(1_000, false),
+      ];
+      const notDue = await place(app, { coupon: false });
+      const paid = await place(app, { coupon: false });
+      await pay(paid);
+      await setDeadline(paid, -1_000);
+
+      await expect(sweep.sweep()).resolves.toBe(3);
+
+      for (const orderId of overdue) {
+        expect((await order(orderId)).paymentStatus).toBe('expired');
+      }
+      expect((await order(notDue)).paymentStatus).toBe('pending');
+      expect((await order(paid)).paymentStatus).toBe('paid');
+      expect(await stock()).toEqual(reserved(2));
+      expect((await alice()).abandonedOrdersCount).toBe(3);
+    });
+
+    it('expires each order once when two sweeps run in parallel', async () => {
+      const overdue = [
+        await placeOverdue(1_000, false),
+        await placeOverdue(1_000, false),
+        await placeOverdue(1_000, false),
+      ];
+      const secondWorker = await createTestWorker();
+      try {
+        const counts = await Promise.all([sweep.sweep(), secondWorker.get(ExpirySweep).sweep()]);
+
+        expect(counts[0] + counts[1]).toBe(3);
+      } finally {
+        await secondWorker.close();
+      }
+      for (const orderId of overdue) {
+        expect((await order(orderId)).paymentStatus).toBe('expired');
+      }
+      expect(await stock()).toEqual(reserved(0));
+      expect((await alice()).abandonedOrdersCount).toBe(3);
+    });
+
+    it('takes the longest overdue orders first, up to its batch size', async () => {
+      const recent = await placeOverdue(1_000, false);
+      const oldest = await placeOverdue(60_000, false);
+      const older = await placeOverdue(30_000, false);
+
+      await expect(sweep.sweep(2)).resolves.toBe(2);
+
+      expect((await order(oldest)).paymentStatus).toBe('expired');
+      expect((await order(older)).paymentStatus).toBe('expired');
+      expect((await order(recent)).paymentStatus).toBe('pending');
+    });
+
+    it('carries on when one order cannot be expired', async () => {
+      const failing = await placeOverdue(60_000, false);
+      const healthy = await placeOverdue(1_000, false);
+      const realExpire = expiry.expireOrder.bind(expiry);
+      jest
+        .spyOn(expiry, 'expireOrder')
+        .mockImplementation((orderId) =>
+          orderId === failing ? Promise.reject(new Error('deadlock')) : realExpire(orderId),
+        );
+
+      await expect(sweep.sweep()).resolves.toBe(1);
+
+      expect((await order(failing)).paymentStatus).toBe('pending');
+      expect((await order(healthy)).paymentStatus).toBe('expired');
+    });
+  });
+
+  describe('started worker', () => {
+    const withEnv = (overrides: Partial<ReturnType<typeof loadEnv>>) => ({
+      ...loadEnv(),
+      ...overrides,
+    });
+    const expiryJob = (orderId: string) =>
+      testQueues()[QUEUE.orderExpiry].getJob(`expire-${orderId}`);
+    const waitForStatus = (orderId: string, status: string, timeoutMs: number) =>
+      waitFor(
+        async () => ((await order(orderId)).paymentStatus === status ? true : undefined),
+        timeoutMs,
+        `order ${orderId} to become ${status}`,
+      );
+
+    it('expires an unpaid order end to end with no further API call', async () => {
+      const shortApp = await createTestApp((builder) =>
+        builder.overrideProvider(ENV).useValue(withEnv({ ORDER_EXPIRY_SECONDS: 2 })),
+      );
+      const started = await createTestWorker({ start: true });
+      try {
+        const orderId = await place(shortApp);
+        expect(await stock()).toEqual(reserved(1));
+
+        // API wrote an outbox row -> relay -> delayed job -> expiry processor.
+        await waitForStatus(orderId, 'expired', 15_000);
+
+        expect((await order(orderId)).status).toBe('cancelled');
+        expect(await stock()).toEqual(reserved(0));
+        expect(await coupon()).toMatchObject({ reservedByOrderId: null, usedAt: null });
+        expect((await alice()).abandonedOrdersCount).toBe(1);
+        await waitFor(
+          async () =>
+            (await (await expiryJob(orderId))?.getState()) === 'completed' ? true : undefined,
+          5_000,
+          'the expiry job to complete',
+        );
+      } finally {
+        await started.close();
+        await shortApp.close();
+      }
+    });
+
+    it('retries a job that fired early until the order is due', async () => {
+      const orderId = await place();
+      await setDeadline(orderId, 700);
+      const started = await createTestWorker({ start: true });
+      try {
+        // Fires at once, although the order is not due for another 700 ms.
+        await testQueues()[QUEUE.orderExpiry].add(
+          'expire-order',
+          { orderId },
+          { jobId: `early-${orderId}`, attempts: 6, backoff: { type: 'fixed', delay: 300 } },
+        );
+
+        await waitForStatus(orderId, 'expired', 10_000);
+
+        const job = await waitFor(
+          async () => {
+            const found = await testQueues()[QUEUE.orderExpiry].getJob(`early-${orderId}`);
+            return (await found?.getState()) === 'completed' ? found : undefined;
+          },
+          5_000,
+          'the early job to complete',
+        );
+        expect(job.attemptsMade).toBeGreaterThan(1);
+        expect((await alice()).abandonedOrdersCount).toBe(1);
+      } finally {
+        await started.close();
+      }
+    });
+
+    it('sweeps up an order whose outbox row and job were lost', async () => {
+      const orderId = await placeOverdue();
+      await db.outboxEvent.deleteMany();
+      const started = await createTestWorker({
+        start: true,
+        customize: (builder) =>
+          builder.overrideProvider(ENV).useValue(withEnv({ EXPIRY_SWEEP_SECONDS: 1 })),
+      });
+      try {
+        await waitForStatus(orderId, 'expired', 10_000);
+
+        expect(await expiryJob(orderId)).toBeUndefined();
+        expect(await stock()).toEqual(reserved(0));
+        expect((await alice()).abandonedOrdersCount).toBe(1);
+      } finally {
+        await started.close();
+      }
+    });
+
+    it('leaves nothing running when it stops right after starting', async () => {
+      // Whatever would keep the process alive after SIGTERM: Redis
+      // connections and timers of this process.
+      const running = async () => ({
+        redisConnections: await redisConnectionCount(),
+        timers: process.getActiveResourcesInfo().filter((kind) => kind === 'Timeout').length,
+      });
+      const before = await running();
+
+      const started = await createTestWorker({ start: true });
+      await started.close(); // the job worker is still connecting
+
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(await running()).toEqual(before);
+    });
+
+    it('lets the expiry job in flight finish when the worker shuts down', async () => {
+      const orderId = await placeOverdue();
+      const started = await createTestWorker({ start: true });
+      let closed = false;
+      try {
+        const events: string[] = [];
+        const prisma = started.get(PrismaService);
+        const realDisconnect = prisma.$disconnect.bind(prisma);
+        jest.spyOn(prisma, '$disconnect').mockImplementation(async () => {
+          events.push('database disconnected');
+          await realDisconnect();
+        });
+        const service = started.get(ExpiryService);
+        const realExpire = service.expireOrder.bind(service);
+        let jobStarted!: () => void;
+        const running = new Promise<void>((resolve) => (jobStarted = resolve));
+        jest.spyOn(service, 'expireOrder').mockImplementation(async (id) => {
+          jobStarted();
+          await new Promise((resolve) => setTimeout(resolve, 500)); // a slow job
+          const outcome = await realExpire(id);
+          events.push('job finished');
+          return outcome;
+        });
+        await testQueues()[QUEUE.orderExpiry].add(
+          'expire-order',
+          { orderId },
+          { jobId: `slow-${orderId}` },
+        );
+        await running;
+
+        await started.close(); // SIGTERM arrives while the job is running
+        closed = true;
+
+        // The worker stopped taking jobs and finished this one before the
+        // database connection went away.
+        expect(events).toEqual(['job finished', 'database disconnected']);
+        expect((await order(orderId)).paymentStatus).toBe('expired');
+        const job = await testQueues()[QUEUE.orderExpiry].getJob(`slow-${orderId}`);
+        expect(await job?.getState()).toBe('completed');
+      } finally {
+        if (!closed) await started.close();
+      }
+    });
+  });
+});

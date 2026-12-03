@@ -1,5 +1,5 @@
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
-import { byProductId } from '../catalog/stock-lock-order';
+import { StockService } from '../catalog/stock.service';
 import { ENV, type Env } from '../config/config.module';
 import { DomainError } from '../common/domain-error';
 import { replayOrRethrow } from '../common/idempotency';
@@ -8,7 +8,7 @@ import type { DbClient } from '../prisma/db-client';
 import { PrismaService } from '../prisma/prisma.service';
 import { WRITE_TRANSACTION_OPTIONS } from '../prisma/write-transaction';
 import type { OrderDto } from './dto/order-response';
-import { type OrderDraft, OrderDraftService, outOfStock } from './order-draft.service';
+import { OrderDraftService } from './order-draft.service';
 import {
   type NormalizedOrderInput,
   type OrderInput,
@@ -28,6 +28,7 @@ export class CreateOrderService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly drafts: OrderDraftService,
+    private readonly stock: StockService,
     private readonly outbox: OutboxService,
     private readonly orders: OrderQueryService,
     @Inject(ENV) private readonly env: Env,
@@ -94,8 +95,8 @@ export class CreateOrderService {
     // 2. Validate and price inside the transaction.
     const draft = await this.drafts.buildNormalized(input, tx);
 
-    // 3. Reserve stock.
-    await this.reserveStock(tx, draft);
+    // 3. Reserve stock; throws and rolls everything back when a line is short.
+    await this.stock.reserve(tx, draft.lines);
 
     // 4. The order with its lines: a snapshot of prices, VAT rate and coupon.
     const order = await tx.order.create({
@@ -156,28 +157,5 @@ export class CreateOrderService {
       expiresAt: expiresAt.toISOString(),
     });
     return order.id;
-  }
-
-  /**
-   * Takes stock line by line. Each UPDATE checks and decrements in one
-   * statement, under the row lock it takes, so two orders can never both get
-   * the last unit: the WHERE clause is the oversell guard. Lines are processed
-   * in product id order, so concurrent orders lock rows in the same order and
-   * cannot deadlock. Throwing rolls back the stock already taken.
-   */
-  private async reserveStock(tx: DbClient, draft: OrderDraft): Promise<void> {
-    for (const line of [...draft.lines].sort(byProductId)) {
-      const updated = await tx.$executeRaw`
-        UPDATE "Product" SET "inStock" = "inStock" - ${line.quantity}
-        WHERE "id" = ${line.productId}
-          AND ("allowSellingWhenOutOfStock" = true OR "inStock" >= ${line.quantity})`;
-      if (updated === 0) {
-        const product = await tx.product.findUnique({
-          where: { id: line.productId },
-          select: { inStock: true },
-        });
-        throw outOfStock([{ ...line, requested: line.quantity, available: product?.inStock ?? 0 }]);
-      }
-    }
   }
 }

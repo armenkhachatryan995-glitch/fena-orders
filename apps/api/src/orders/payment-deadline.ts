@@ -32,6 +32,26 @@ export async function markPaidIfPayable(tx: DbClient, orderId: string): Promise<
   return rows[0] ?? null;
 }
 
+export interface ExpiredOrder {
+  customerId: string;
+}
+
+/**
+ * Marks the order expired and cancelled if it is still unpaid and its deadline
+ * has passed; null when it is not (paid, already expired, or not due yet).
+ */
+export async function markExpiredIfOverdue(
+  tx: DbClient,
+  orderId: string,
+): Promise<ExpiredOrder | null> {
+  const rows = await tx.$queryRaw<ExpiredOrder[]>`
+    UPDATE "Order"
+    SET "paymentStatus" = 'expired', "status" = 'cancelled', "updatedAt" = now()
+    WHERE "id" = ${orderId} AND "paymentStatus" = 'pending' AND "expiresAt" <= now()
+    RETURNING "customerId"`;
+  return rows[0] ?? null;
+}
+
 export interface PaymentState {
   paymentStatus: PaymentStatus;
   /** `"expiresAt" <= now()` on the database clock. */

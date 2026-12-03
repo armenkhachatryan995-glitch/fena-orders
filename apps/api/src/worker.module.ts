@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from './config/config.module';
+import { ExpiryModule } from './expiry/expiry.module';
 import { OutboxRelayModule } from './outbox/outbox-relay.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { QueuesModule } from './queues/queues.module';
@@ -10,6 +11,6 @@ import { QueuesModule } from './queues/queues.module';
  * modules listed here that do background work (see process-separation.spec.ts).
  */
 @Module({
-  imports: [ConfigModule, PrismaModule, QueuesModule, OutboxRelayModule],
+  imports: [ConfigModule, PrismaModule, QueuesModule, OutboxRelayModule, ExpiryModule],
 })
 export class WorkerModule {}
