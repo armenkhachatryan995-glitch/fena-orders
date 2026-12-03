@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import { GenericContainer, type StartedTestContainer, Wait } from 'testcontainers';
+import { TEST_ENV } from './helpers/test-env';
 
 declare global {
   var __TEST_CONTAINERS__: StartedTestContainer[] | undefined;
@@ -47,6 +48,7 @@ export default async function globalSetup(): Promise<void> {
   ]);
   globalThis.__TEST_CONTAINERS__ = [postgres, redis];
 
+  Object.assign(process.env, TEST_ENV);
   process.env.DATABASE_URL = postgres.getConnectionUri();
   process.env.REDIS_URL = `redis://${redis.getHost()}:${redis.getMappedPort(6379)}`;
 

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { HttpStatus } from '@nestjs/common';
 import { DomainError } from '../common/domain-error';
 import { normalizeEmail } from '../common/normalize-email';
@@ -56,4 +57,25 @@ export function normalizeOrderInput(input: OrderInput): NormalizedOrderInput {
     items: [...quantities].map(([productId, quantity]) => ({ productId, quantity })),
     couponCode: input.couponCode ? normalizeCouponCode(input.couponCode) : null,
   };
+}
+
+/**
+ * Sorts by product id, comparing code units: the result does not depend on the
+ * locale of the machine, so every API instance produces the same order.
+ */
+export const byProductId = (a: { productId: string }, b: { productId: string }): number =>
+  a.productId < b.productId ? -1 : a.productId > b.productId ? 1 : 0;
+
+/**
+ * SHA-256 of the canonical request, stored with the order. A repeated
+ * idempotency key is a replay only when the hashes match. Items are sorted so
+ * the order in which the client lists products does not matter.
+ */
+export function hashOrderInput({ email, items, couponCode }: NormalizedOrderInput): string {
+  const canonical = {
+    email,
+    items: [...items].sort(byProductId).map(({ productId, quantity }) => [productId, quantity]),
+    couponCode,
+  };
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }

@@ -131,6 +131,8 @@ model OrderLine {
   id             String    @id @default(uuid())
   orderId        String
   order          Order     @relation(fields: [orderId], references: [id])
+  /// Zero-based place of the line in the order (order of the request).
+  position       Int
   productId      String
   productName    String
   category       Category?
@@ -142,7 +144,7 @@ model OrderLine {
   vatMinor       Int
   totalMinor     Int
 
-  @@index([orderId])
+  @@unique([orderId, position])
 }
 
 model PaymentAttempt {
