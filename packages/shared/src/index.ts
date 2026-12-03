@@ -1,0 +1,30 @@
+export const COUNTRIES = ['GB', 'IE'] as const;
+export type Country = (typeof COUNTRIES)[number];
+export const CURRENCIES = ['GBP', 'EUR'] as const;
+export type Currency = (typeof CURRENCIES)[number];
+export type Category = 'furniture' | 'electronics' | null;
+
+/** VAT rate per delivery country, in basis points (2000 = 20%). */
+export const VAT_RATE_BPS: Record<Country, number> = { GB: 2000, IE: 2300 };
+
+export type OrderStatus = 'open' | 'confirmed' | 'cancelled';
+export type PaymentStatus = 'pending' | 'paid' | 'expired' | 'refund_pending' | 'refunded';
+
+export const ERROR_CODES = [
+  'CUSTOMER_NOT_FOUND',
+  'PRODUCT_NOT_FOUND',
+  'PRODUCT_NOT_AVAILABLE_IN_CURRENCY',
+  'OUT_OF_STOCK',
+  'COUPON_NOT_FOUND',
+  'COUPON_EXPIRED',
+  'COUPON_ALREADY_USED',
+  'COUPON_NOT_ELIGIBLE',
+  'ORDER_NOT_FOUND',
+  'ORDER_EXPIRED',
+  'ORDER_NOT_PAYABLE',
+  'ORDER_NOT_REFUNDABLE',
+  'IDEMPOTENCY_KEY_REQUIRED',
+  'IDEMPOTENCY_KEY_REUSED',
+  'VALIDATION_FAILED',
+] as const;
+export type ErrorCode = (typeof ERROR_CODES)[number];
