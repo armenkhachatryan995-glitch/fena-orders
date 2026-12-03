@@ -9,6 +9,8 @@ const config: Config = {
   moduleNameMapper: {
     '^@fena/shared$': '<rootDir>/../../packages/shared/src/index.ts',
   },
+  globalSetup: '<rootDir>/test/global-setup.ts',
+  globalTeardown: '<rootDir>/test/global-teardown.ts',
   maxWorkers: 1,
   testTimeout: 30000,
 };
