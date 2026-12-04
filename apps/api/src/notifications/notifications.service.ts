@@ -1,15 +1,31 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { withTimeout } from '../common/with-timeout';
 import { PrismaService } from '../prisma/prisma.service';
 import { EMAIL_FAILURE_MODE_SETTING, ORDER_CONFIRMATION_EMAIL } from './email-types';
 import { MAILER, type Mailer } from './mailer';
 import { renderOrderConfirmation } from './order-confirmation.template';
 
 /**
- * How long one send may own its notification. Must be longer than the longest
- * a send can take (the SMTP timeouts in mailer.ts add up to well under half of
- * it), so that a claim never runs out under a worker that is still sending.
+ * How long one send may own its notification. When it is over, another worker
+ * may claim the notification and send, so it must outlast every send that is
+ * still going: see `SEND_TIMEOUT_MS`.
  */
 export const SEND_LEASE_MS = 60_000;
+
+/**
+ * Longest one send may take, from the claim to the mail server's answer. The
+ * attempt is cut off here and counts as failed.
+ *
+ * The SMTP timeouts in mailer.ts cannot give this guarantee. Each of them
+ * bounds one step (connect, greeting, a silence on the socket), an SMTP
+ * conversation has several steps, and the database reads before it have no
+ * limit at all, so together they can exceed the lease. This is the one limit
+ * on the whole attempt, and it is derived from the lease so that the two
+ * cannot drift apart: half of it leaves the other half for recording the
+ * result. A slow mail server or database can therefore not outlive a claim;
+ * only a stalled process can (see "fencing" below).
+ */
+export const SEND_TIMEOUT_MS = SEND_LEASE_MS / 2;
 
 /** Longest `lastError` kept on a notification; the full error is in the log. */
 const LAST_ERROR_MAX_LENGTH = 500;
@@ -26,8 +42,21 @@ export type SendResult =
   { outcome: 'sent' | 'already_sent' | 'not_found' } | { outcome: 'busy'; retryInMs: number };
 export type SendOutcome = SendResult['outcome'];
 
+/** One claimed send attempt. */
+interface Claim {
+  notificationId: string;
+  /**
+   * The value of `attempts` this claim set: its fencing token. Every claim
+   * increases the counter, so a later claim has a different number, and a
+   * worker can tell from it whether the notification is still its own.
+   */
+  attempt: number;
+}
+
 @Injectable()
 export class NotificationsService {
+  private readonly logger = new Logger(NotificationsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(MAILER) private readonly mailer: Mailer,
@@ -55,68 +84,130 @@ export class NotificationsService {
    * between 1 and 3 nobody has to clean up, the claim runs out and the retry
    * of the job sends.
    *
+   * Fencing. A lease can be outlived: a process that stalls (a long pause, a
+   * frozen container) wakes up after its claim has run out and another worker
+   * has taken the notification. What it then reports is treated by kind:
+   * - A failure is stale news. It is written only while the notification
+   *   still carries this claim's attempt number and is not sent; otherwise it
+   *   would turn the other worker's `sent` into `failed` (and a manual retry
+   *   would send again), or hand out the claim the other worker is holding.
+   * - A success is a fact, the mail server took the message, so it is
+   *   recorded whoever holds the claim now. Only an existing `sent` is kept.
+   *
    * What remains is at-least-once. If the mail server accepted the message
-   * and the worker dies (or loses the database) before step 3, the email is
-   * sent again after the lease: one duplicate, never a lost email. SMTP has no
-   * way to close that window. A real provider would get the notification id
-   * as idempotency key (`MailMessage.idempotencyKey`) and drop the repeat.
+   * and the worker dies (or loses the database) before step 3, or a stalled
+   * worker and the one that took over both send, the customer gets the email
+   * twice: a duplicate, never a lost email. SMTP has no way to close that
+   * window. A real provider would get the notification id as idempotency key
+   * (`MailMessage.idempotencyKey`) and drop the repeat.
    */
   async sendOrderConfirmation(
     orderId: string,
-    { lastAttempt = false }: { lastAttempt?: boolean } = {},
+    {
+      lastAttempt = false,
+      timeoutMs = SEND_TIMEOUT_MS,
+    }: { lastAttempt?: boolean; /** Tests shorten it. */ timeoutMs?: number } = {},
   ): Promise<SendResult> {
-    const notificationId = await this.claim(orderId);
-    if (!notificationId) return this.whyNotClaimed(orderId);
+    const claim = await this.claim(orderId);
+    if (!claim) return this.whyNotClaimed(orderId);
 
     try {
-      if (await this.failureModeOn()) throw new Error('Simulated email outage');
-      await this.mailer.send(await this.confirmationFor(orderId, notificationId));
+      // The send that is cut off is not cancelled. If the mail server takes
+      // the message after all, this attempt is recorded as failed and the
+      // retry sends a second copy: the at-least-once window again.
+      await withTimeout(this.send(orderId, claim.notificationId), timeoutMs);
     } catch (error) {
-      // `lastAttempt` comes from the job: after its final attempt nothing
-      // will try again by itself, and the notification says so (`failed`).
-      // Written here, in the job, and not in a worker event handler: this
-      // statement has finished before the job is reported as failed, so the
-      // two cannot be separated by a shutdown.
-      const message = (error instanceof Error ? error.message : String(error)).slice(
-        0,
-        LAST_ERROR_MAX_LENGTH,
+      if (await this.recordFailure(claim, error, lastAttempt)) throw error;
+
+      // The claim was lost while this worker was sending.
+      const sent = await this.isSent(claim.notificationId);
+      this.logger.warn(
+        `Email attempt ${claim.attempt} of notification ${claim.notificationId} failed after ` +
+          `its claim was taken over; ${sent ? 'the email was sent by another worker' : 'not recorded'}`,
       );
-      await this.prisma.$executeRaw`
-        UPDATE "EmailNotification"
-        SET "lastError" = ${message},
-            "claimedUntil" = NULL,
-            "status" = CASE WHEN ${lastAttempt} THEN 'failed'::"EmailStatus" ELSE "status" END
-        WHERE "id" = ${notificationId}`;
+      // Sent in the meantime: nothing is left to do, and failing the job with
+      // this error would send someone looking for a problem that is not there.
+      if (sent) return { outcome: 'already_sent' };
+      // Not sent yet: fail as usual, so that the job's retry looks again.
       throw error;
     }
 
     // Not inside the try: if this statement fails, the email did go out, and
     // recording a "send error" would be wrong. The claim then stays until the
     // lease ends and the retry sends once more (the at-least-once window).
-    await this.prisma.$executeRaw`
+    const recorded = await this.prisma.$executeRaw`
       UPDATE "EmailNotification"
       SET "status" = 'sent', "sentAt" = now(), "lastError" = NULL, "claimedUntil" = NULL
-      WHERE "id" = ${notificationId}`;
+      WHERE "id" = ${claim.notificationId} AND "status" <> 'sent'`;
+    if (recorded === 0) {
+      this.logger.warn(
+        `Notification ${claim.notificationId} was sent twice: attempt ${claim.attempt} outlived its claim`,
+      );
+    }
     return { outcome: 'sent' };
+  }
+
+  /** Step 2. Everything in here is under the send timeout. */
+  private async send(orderId: string, notificationId: string): Promise<void> {
+    if (await this.failureModeOn()) throw new Error('Simulated email outage');
+    await this.mailer.send(await this.confirmationFor(orderId, notificationId));
+  }
+
+  /**
+   * Records a failed attempt and gives the claim back; false when the claim
+   * is no longer this worker's (see "fencing" above) and nothing was written.
+   *
+   * `lastAttempt` comes from the job: after its final attempt nothing will
+   * try again by itself, and the notification says so (`failed`). Written
+   * here, in the job, and not in a worker event handler: this statement has
+   * finished before the job is reported as failed, so the two cannot be
+   * separated by a shutdown.
+   */
+  private async recordFailure(
+    claim: Claim,
+    error: unknown,
+    lastAttempt: boolean,
+  ): Promise<boolean> {
+    const message = (error instanceof Error ? error.message : String(error)).slice(
+      0,
+      LAST_ERROR_MAX_LENGTH,
+    );
+    const recorded = await this.prisma.$executeRaw`
+      UPDATE "EmailNotification"
+      SET "lastError" = ${message},
+          "claimedUntil" = NULL,
+          "status" = CASE WHEN ${lastAttempt} THEN 'failed'::"EmailStatus" ELSE "status" END
+      WHERE "id" = ${claim.notificationId}
+        AND "attempts" = ${claim.attempt}
+        AND "status" <> 'sent'`;
+    return recorded === 1;
+  }
+
+  private async isSent(notificationId: string): Promise<boolean> {
+    const sent = await this.prisma.emailNotification.count({
+      where: { id: notificationId, status: 'sent' },
+    });
+    return sent === 1;
   }
 
   /**
    * Takes the notification for one send attempt; null when it cannot be taken.
+   * Returns the attempt number it set, which fences the result (see above).
    * `<> 'sent'` rather than `= 'pending'`: a `failed` notification may be sent
    * too, which is what a manual retry does. Time is the database's (ONE CLOCK,
    * see orders/payment-deadline.ts), so workers with different clocks agree
    * on when a claim ends.
    */
-  private async claim(orderId: string): Promise<string | null> {
-    const rows = await this.prisma.$queryRaw<{ id: string }[]>`
+  private async claim(orderId: string): Promise<Claim | null> {
+    const rows = await this.prisma.$queryRaw<Claim[]>`
       UPDATE "EmailNotification"
       SET "attempts" = "attempts" + 1,
           "claimedUntil" = now() + ${SEND_LEASE_MS}::int * interval '1 millisecond'
       WHERE "orderId" = ${orderId} AND "type" = ${ORDER_CONFIRMATION_EMAIL}
         AND "status" <> 'sent'
         AND ("claimedUntil" IS NULL OR "claimedUntil" <= now())
-      RETURNING "id"`;
-    return rows[0]?.id ?? null;
+      RETURNING "id" AS "notificationId", "attempts" AS "attempt"`;
+    return rows[0] ?? null;
   }
 
   private async whyNotClaimed(orderId: string): Promise<SendResult> {

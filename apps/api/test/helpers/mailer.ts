@@ -35,18 +35,22 @@ export class FakeMailer implements Mailer {
 
   /**
    * Makes the next send wait. `entered` resolves once a send is inside the
-   * mailer; it is accepted only after `release()`.
+   * mailer; it is accepted only after `release()`, or rejected with `fail()`.
    */
-  holdNextSend(): { entered: Promise<void>; release: () => void } {
+  holdNextSend(): { entered: Promise<void>; release: () => void; fail: (error: string) => void } {
     let signalEntered!: () => void;
     const entered = new Promise<void>((resolve) => (signalEntered = resolve));
     let release!: () => void;
-    const gate = new Promise<void>((resolve) => (release = resolve));
+    let fail!: (error: string) => void;
+    const gate = new Promise<void>((resolve, reject) => {
+      release = resolve;
+      fail = (error) => reject(new Error(error));
+    });
     this.beforeSend = async () => {
       this.beforeSend = () => undefined;
       signalEntered();
       await gate;
     };
-    return { entered, release };
+    return { entered, release, fail };
   }
 }

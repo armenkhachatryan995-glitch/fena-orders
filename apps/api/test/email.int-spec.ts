@@ -8,7 +8,11 @@ import { EmailRetryService } from '../src/notifications/email-retry.service';
 import { EmailProcessor } from '../src/notifications/email.processor';
 import { MAILER, type MailMessage } from '../src/notifications/mailer';
 import { EMAIL_FAILURE_MODE_SETTING } from '../src/notifications/email-types';
-import { NotificationsService, SEND_LEASE_MS } from '../src/notifications/notifications.service';
+import {
+  NotificationsService,
+  SEND_LEASE_MS,
+  SEND_TIMEOUT_MS,
+} from '../src/notifications/notifications.service';
 import { PrismaModule } from '../src/prisma/prisma.module';
 import { QUEUE } from '../src/queues/queue-names';
 import { createTestApp } from './helpers/app';
@@ -246,6 +250,118 @@ describe('order confirmation email', () => {
         claimedUntil: null,
       });
     });
+
+    describe('a worker that outlived its claim', () => {
+      /**
+       * Worker A is held inside the mailer and its claim is moved into the
+       * past: what a stalled process (a long GC pause, a frozen container)
+       * looks like to everyone else. A slow mail server alone cannot do this,
+       * the send is cut off long before the lease ends (see `SEND_TIMEOUT_MS`).
+       */
+      const outliveClaim = async (orderId: string, lastAttempt: boolean) => {
+        const held = mailer.holdNextSend();
+        const run = notifications.sendOrderConfirmation(orderId, { lastAttempt });
+        await held.entered;
+        await db.emailNotification.updateMany({
+          where: { orderId },
+          data: { claimedUntil: await dbNow(-1_000) },
+        });
+        return { held, run };
+      };
+
+      it('cannot overwrite the result of the worker that took over, even on its last attempt', async () => {
+        const orderId = await placeAndPay();
+        const a = await outliveClaim(orderId, true);
+
+        // The lease is over, so a second run may send: this second email is
+        // the stated at-least-once window of a lease that was outlived.
+        await expect(notifications.sendOrderConfirmation(orderId)).resolves.toEqual({
+          outcome: 'sent',
+        });
+        const sentAt = (await notification(orderId)).sentAt;
+
+        a.held.fail('SMTP connection lost');
+        // A's failure is stale news about an email that has gone out: its job
+        // ends quietly instead of failing with a misleading error.
+        await expect(a.run).resolves.toEqual({ outcome: 'already_sent' });
+
+        expect(await notification(orderId)).toMatchObject({
+          status: 'sent',
+          lastError: null,
+          attempts: 2,
+          sentAt,
+        });
+        expect(mailer.calls).toBe(2);
+        // Nothing is left to retry: a third run sends nothing.
+        await expect(notifications.sendOrderConfirmation(orderId)).resolves.toEqual({
+          outcome: 'already_sent',
+        });
+        expect(mailer.calls).toBe(2);
+      });
+
+      it('cannot give away the claim of the worker that is sending now', async () => {
+        const orderId = await placeAndPay();
+        const a = await outliveClaim(orderId, false);
+        const b = mailer.holdNextSend();
+        const runB = notifications.sendOrderConfirmation(orderId);
+        await b.entered;
+
+        a.held.fail('SMTP connection lost');
+        // Not sent yet, so A's job fails as usual and its retry looks again.
+        await expect(a.run).rejects.toThrow('SMTP connection lost');
+
+        // B still owns the notification: no third run can send next to it.
+        const during = await notification(orderId);
+        expect(during).toMatchObject({ status: 'pending', lastError: null, attempts: 2 });
+        expect(during.claimedUntil).not.toBeNull();
+        await expect(notifications.sendOrderConfirmation(orderId)).resolves.toMatchObject({
+          outcome: 'busy',
+        });
+
+        b.release();
+        await expect(runB).resolves.toEqual({ outcome: 'sent' });
+        expect(mailer.calls).toBe(2);
+      });
+
+      it('still records its own late success, which a failure of the other worker cannot undo', async () => {
+        const orderId = await placeAndPay();
+        const a = await outliveClaim(orderId, false);
+        const b = mailer.holdNextSend();
+        const runB = notifications.sendOrderConfirmation(orderId, { lastAttempt: true });
+        await b.entered;
+
+        // The mail server accepted A's message: that is a fact whoever holds
+        // the claim, and recording it saves the customer a further copy.
+        a.held.release();
+        await expect(a.run).resolves.toEqual({ outcome: 'sent' });
+        b.fail('SMTP connection lost');
+        await expect(runB).resolves.toEqual({ outcome: 'already_sent' });
+
+        expect(await notification(orderId)).toMatchObject({ status: 'sent', lastError: null });
+        expect(mailer.sent).toHaveLength(1);
+      });
+    });
+
+    it('gives up on a mail server that hangs at the send timeout, long before the lease ends', async () => {
+      // The whole attempt is bounded, and by so much less than the lease that
+      // a claim cannot run out under a worker that is merely waiting.
+      expect(SEND_TIMEOUT_MS).toBeLessThanOrEqual(SEND_LEASE_MS / 2);
+      const orderId = await placeAndPay();
+      // Accepts the connection and never answers.
+      mailer.beforeSend = () => new Promise<void>(() => undefined);
+
+      await expect(
+        notifications.sendOrderConfirmation(orderId, { timeoutMs: 100 }),
+      ).rejects.toThrow('Timed out after 100 ms');
+
+      // A failed attempt like any other: recorded, claim given back.
+      expect(await notification(orderId)).toMatchObject({
+        status: 'pending',
+        attempts: 1,
+        lastError: 'Timed out after 100 ms',
+        claimedUntil: null,
+      });
+    }, 5_000);
 
     it('reports an order that has no notification', async () => {
       await expect(
