@@ -1,6 +1,6 @@
 import type { INestApplication } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
-import { DelayedError, type Job } from 'bullmq';
+import { DelayedError, Job } from 'bullmq';
 import request from 'supertest';
 import { ConfigModule } from '../src/config/config.module';
 import { EmailRetryModule } from '../src/notifications/email-retry.module';
@@ -546,7 +546,7 @@ describe('order confirmation email', () => {
         const orderId = await failEmail();
         mailer.recover();
 
-        await expect(retry.retryFailed(orderId)).resolves.toBe(true);
+        await expect(retry.retryFailed(orderId)).resolves.toBe('queued');
 
         await waitForStatus(orderId, 'sent');
         expect(mailer.sent).toHaveLength(1);
@@ -563,7 +563,7 @@ describe('order confirmation email', () => {
         // Still down for two more sends, then back.
         mailer.failTimes(MAX_ATTEMPTS + 2);
 
-        await expect(retry.retryFailed(orderId)).resolves.toBe(true);
+        await expect(retry.retryFailed(orderId)).resolves.toBe('queued');
 
         await waitForStatus(orderId, 'sent');
         expect((await notification(orderId)).attempts).toBe(MAX_ATTEMPTS + 3);
@@ -574,7 +574,7 @@ describe('order confirmation email', () => {
         await (await emailJob(orderId))?.remove();
         mailer.recover();
 
-        await expect(retry.retryFailed(orderId)).resolves.toBe(true);
+        await expect(retry.retryFailed(orderId)).resolves.toBe('queued');
 
         await waitForStatus(orderId, 'sent');
         expect(mailer.sent).toHaveLength(1);
@@ -599,17 +599,164 @@ describe('order confirmation email', () => {
         await waitForStatus(orderId, 'sent');
       });
 
-      it('refuses when there is no failed email for the order', async () => {
+      it('refuses when the order has no email left to send', async () => {
         const orderId = await placeAndPay();
         await waitForStatus(orderId, 'sent');
 
-        await expect(retry.retryFailed(orderId)).resolves.toBe(false);
+        await expect(retry.retryFailed(orderId)).resolves.toBe('not_found');
         await expect(retry.retryFailed('00000000-0000-4000-8000-000000000000')).resolves.toBe(
-          false,
+          'not_found',
         );
-        await expect(retry.retryFailed('not-a-uuid')).resolves.toBe(false);
+        await expect(retry.retryFailed('not-a-uuid')).resolves.toBe('not_found');
 
         expect(mailer.calls).toBe(1);
+      });
+
+      it.each(['failed', 'gone'] as const)(
+        'recovers an email that is still pending although its job is %s',
+        async (jobIs) => {
+          const orderId = await failEmail();
+          // What is left when the last attempt could not even record its
+          // failure (the database was away): a dead job, and a notification
+          // that still says "pending".
+          await db.emailNotification.updateMany({
+            where: { orderId },
+            data: { status: 'pending' },
+          });
+          if (jobIs === 'gone') await (await emailJob(orderId))?.remove();
+          mailer.recover();
+
+          await expect(retry.retryFailed(orderId)).resolves.toBe('queued');
+
+          await waitForStatus(orderId, 'sent');
+          expect(mailer.sent).toHaveLength(1);
+        },
+      );
+
+      it('changes nothing while the job is still running, even if the notification already says failed', async () => {
+        // The last attempt is held inside the mailer: the job is active.
+        let entered!: () => void;
+        const lastAttemptEntered = new Promise<void>((resolve) => (entered = resolve));
+        let failLastAttempt!: () => void;
+        const gate = new Promise<void>((_, reject) => {
+          failLastAttempt = () => reject(new Error('SMTP connection refused'));
+        });
+        mailer.beforeSend = async (_message, call) => {
+          if (call < MAX_ATTEMPTS) throw new Error('SMTP connection refused');
+          if (call === MAX_ATTEMPTS) {
+            entered();
+            await gate;
+          }
+        };
+        const orderId = await placeAndPay();
+        await lastAttemptEntered;
+        await waitForJobState(orderId, 'active');
+        // For a moment after the last attempt has failed, the notification is
+        // `failed` while BullMQ has not moved the job to its failed list yet.
+        await db.emailNotification.updateMany({ where: { orderId }, data: { status: 'failed' } });
+
+        await expect(retry.retryFailed(orderId)).resolves.toBe('already_queued');
+
+        // Nothing was queued, so the email must not be shown as on its way.
+        expect((await notification(orderId)).status).toBe('failed');
+        failLastAttempt();
+        await waitForJobState(orderId, 'failed');
+        // Now the job is dead, and the same retry works.
+        await expect(retry.retryFailed(orderId)).resolves.toBe('queued');
+        await waitForStatus(orderId, 'sent');
+        expect(mailer.sent).toHaveLength(1);
+      });
+
+      it('queues the email once when two retries arrive at the same moment', async () => {
+        const orderId = await failEmail();
+        mailer.recover();
+        // Both retries are held at `job.retry` until the second has arrived:
+        // both have seen the job as failed, so one of them is certain to ask
+        // BullMQ to retry a job that is no longer in the failed list.
+        const realRetry = Job.prototype.retry;
+        let arrived = 0;
+        let open!: () => void;
+        const both = new Promise<void>((resolve) => (open = resolve));
+        jest.spyOn(Job.prototype, 'retry').mockImplementation(async function (
+          this: Job,
+          ...args: Parameters<Job['retry']>
+        ) {
+          if (++arrived === 2) open();
+          await both;
+          return realRetry.apply(this, args);
+        });
+
+        const outcomes = await Promise.all([
+          retry.retryFailed(orderId),
+          retry.retryFailed(orderId),
+        ]);
+
+        expect(arrived).toBe(2);
+        expect([...outcomes].sort()).toEqual(['already_queued', 'queued']);
+        await waitForStatus(orderId, 'sent');
+        expect(mailer.sent).toHaveLength(1);
+      });
+    });
+
+    describe('a job that BullMQ gave up on', () => {
+      it('marks the email failed when the job died without the send ever recording it', async () => {
+        // Every attempt fails before the service can record anything, as it
+        // does when the database is away or the job is failed as stalled.
+        const send = jest
+          .spyOn(worker.get(NotificationsService), 'sendOrderConfirmation')
+          .mockRejectedValue(new Error('database is gone'));
+        const orderId = await placeAndPay();
+
+        await waitForStatus(orderId, 'failed');
+
+        expect(await notification(orderId)).toMatchObject({
+          attempts: 0,
+          lastError: 'database is gone',
+        });
+        expect(mailer.calls).toBe(0);
+        // And from there it is an ordinary failed email.
+        send.mockRestore();
+        await waitForJobState(orderId, 'failed');
+        const tools = await Test.createTestingModule({
+          imports: [ConfigModule, PrismaModule, EmailRetryModule],
+        }).compile();
+        try {
+          await expect(tools.get(EmailRetryService).retryFailed(orderId)).resolves.toBe('queued');
+          await waitForStatus(orderId, 'sent');
+        } finally {
+          await tools.close();
+        }
+      });
+
+      const finishedJob = (orderId: string, finishedOn: number | undefined) =>
+        ({
+          id: `email-${orderId}`,
+          data: { orderId },
+          attemptsMade: 1,
+          opts: { attempts: MAX_ATTEMPTS },
+          finishedOn,
+        }) as unknown as Job<{ orderId: string }>;
+      const stalled = new Error('job stalled more than allowable limit');
+
+      it('leaves the email pending after a failed attempt that will be retried', async () => {
+        const send = jest
+          .spyOn(worker.get(NotificationsService), 'sendOrderConfirmation')
+          .mockResolvedValue({ outcome: 'busy', retryInMs: 60_000 });
+        const orderId = await placeAndPay();
+
+        await worker.get(EmailProcessor).onFailed(finishedJob(orderId, undefined), stalled);
+
+        expect(await notification(orderId)).toMatchObject({ status: 'pending', lastError: null });
+        send.mockRestore();
+      });
+
+      it('never turns a sent email into a failed one', async () => {
+        const orderId = await placeAndPay();
+        await waitForStatus(orderId, 'sent');
+
+        await worker.get(EmailProcessor).onFailed(finishedJob(orderId, Date.now()), stalled);
+
+        expect(await notification(orderId)).toMatchObject({ status: 'sent', lastError: null });
       });
     });
   });

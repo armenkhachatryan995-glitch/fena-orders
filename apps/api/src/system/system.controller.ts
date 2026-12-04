@@ -1,6 +1,7 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Put } from '@nestjs/common';
 import {
   ApiAcceptedResponse,
+  ApiConflictResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -53,14 +54,21 @@ export class SystemController {
   @Post('emails/:orderId/retry')
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({
-    summary: 'Demo tool: retry a failed confirmation email',
+    summary: 'Demo tool: retry a confirmation email that was not sent',
     description:
       'Only available when ENABLE_SYSTEM_TOOLS=true. Puts the email of the order back in the ' +
-      'queue with a full set of attempts. Only an email that used up its attempts (`failed`) ' +
-      'can be retried.',
+      'queue with a full set of attempts. Works for every email that is not sent and has no ' +
+      'job waiting or running: one that used up its attempts (`failed`), and one that is ' +
+      'still `pending` although its job failed or is gone from Redis.',
   })
   @ApiAcceptedResponse({ type: EmailRetryDto })
-  @ApiNotFoundResponse({ description: 'FAILED_EMAIL_NOT_FOUND.' })
+  @ApiNotFoundResponse({
+    description: 'FAILED_EMAIL_NOT_FOUND: the order has no email, or it was sent.',
+  })
+  @ApiConflictResponse({
+    description:
+      'EMAIL_RETRY_NOT_NEEDED: a job for the email is waiting or running; nothing was changed.',
+  })
   @ApiServiceUnavailableResponse({
     description: 'SERVICE_BUSY: Redis did not answer; nothing was changed.',
   })

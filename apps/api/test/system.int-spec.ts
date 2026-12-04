@@ -5,6 +5,7 @@ import request from 'supertest';
 import { ENV } from '../src/config/config.module';
 import { loadEnv } from '../src/config/env';
 import { MAILER } from '../src/notifications/mailer';
+import { NotificationsService } from '../src/notifications/notifications.service';
 import { OutboxRelayService } from '../src/outbox/outbox-relay.service';
 import { QUEUE } from '../src/queues/queue-names';
 import { createTestApp } from './helpers/app';
@@ -427,16 +428,45 @@ describe('system demo tools', () => {
     });
 
     describe('POST /system/emails/:orderId/retry', () => {
-      it('answers 404 when the order has no failed email', async () => {
-        const pending = await placeAndPay(app);
+      const queuedEmailJobs = () =>
+        testQueues()[QUEUE.email].getJobCountByTypes('waiting', 'delayed', 'active');
 
-        for (const orderId of [pending, UNKNOWN_ORDER, 'not-a-uuid']) {
+      it('answers 404 when the order has no email left to send', async () => {
+        const sent = await placeAndPay(app);
+        await worker.get(NotificationsService).sendOrderConfirmation(sent);
+
+        for (const orderId of [sent, UNKNOWN_ORDER, 'not-a-uuid']) {
           const response = await retryEmail(orderId);
 
           expect(response.status).toBe(404);
           expect(response.body.error.code).toBe('FAILED_EMAIL_NOT_FOUND');
         }
-        expect(await testQueues()[QUEUE.email].getJobCountByTypes('waiting', 'active')).toBe(0);
+        expect(await queuedEmailJobs()).toBe(0);
+      });
+
+      it('answers 409 EMAIL_RETRY_NOT_NEEDED while the job of the email is still queued', async () => {
+        const orderId = await placeAndPay(app);
+        await worker.get(OutboxRelayService).tick();
+        expect(await queuedEmailJobs()).toBe(1);
+
+        const response = await retryEmail(orderId);
+
+        expect(response.status).toBe(409);
+        expect(response.body.error.code).toBe('EMAIL_RETRY_NOT_NEEDED');
+        expect(await queuedEmailJobs()).toBe(1);
+        expect((await notification(orderId)).status).toBe('pending');
+      });
+
+      it('queues a pending email that has no job at all', async () => {
+        // Paid, and nothing in Redis: a job that was lost looks like this.
+        const orderId = await placeAndPay(app);
+        expect(await queuedEmailJobs()).toBe(0);
+
+        const response = await retryEmail(orderId);
+
+        expect(response.status).toBe(202);
+        expect(response.body).toEqual({ orderId, status: 'pending' });
+        expect(await queuedEmailJobs()).toBe(1);
       });
     });
   });

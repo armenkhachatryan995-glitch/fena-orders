@@ -44,10 +44,35 @@ export class EmailProcessor extends DrainingWorkerHost {
     return result.outcome;
   }
 
-  /** A failed attempt is otherwise silent. The state itself is kept by the service. */
+  /**
+   * A failed attempt is otherwise silent. The state itself is kept by the
+   * service, with one exception: a job that BullMQ gave up on without the
+   * service having recorded it. That happens when the attempt failed before
+   * or outside the send (the database was away), or when BullMQ fails the
+   * job as stalled and the processor never ran. The notification would then
+   * say "pending" with nothing behind it, so it is marked `failed` here.
+   *
+   * `finishedOn` is set only when the job has failed for good; an attempt
+   * that will be retried leaves it empty. This is best effort: if the write
+   * fails too, the email stays `pending` and the manual retry still takes it
+   * (see EmailRetryService).
+   */
   @OnWorkerEvent('failed')
-  onFailed(job: Job<{ orderId: string }> | undefined, error: Error): void {
+  async onFailed(job: Job<{ orderId: string }> | undefined, error: Error): Promise<void> {
     const attempt = job ? `attempt ${job.attemptsMade} of ${job.opts.attempts ?? 1}` : 'job lost';
     this.logger.error(`Email job ${job?.id ?? 'unknown'} failed (${attempt}): ${error.message}`);
+    if (!job?.finishedOn) return;
+
+    try {
+      if (await this.notifications.markFailedIfPending(job.data.orderId, error.message)) {
+        this.logger.warn(`Email of order ${job.data.orderId} marked failed: its job is dead`);
+      }
+    } catch (markError) {
+      // An event handler has no caller to throw to.
+      this.logger.error(
+        `Email of order ${job.data.orderId} could not be marked failed`,
+        markError instanceof Error ? markError.stack : String(markError),
+      );
+    }
   }
 }

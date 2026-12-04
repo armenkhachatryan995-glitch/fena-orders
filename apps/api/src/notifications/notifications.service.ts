@@ -191,6 +191,26 @@ export class NotificationsService {
   }
 
   /**
+   * For a job that ended for good without `sendOrderConfirmation` having
+   * recorded it (see EmailProcessor.onFailed): shows the email as `failed`
+   * with the reason. True when it changed something.
+   *
+   * Conditional on `pending`, so it can never undo a `sent`, and when the
+   * last attempt did record its failure it matches nothing. A claim is left
+   * alone: if a worker is in fact still sending, its result is written as
+   * usual, and a success still wins. The same goes for a manual retry that
+   * slips in just before this write: its job overwrites the status again.
+   */
+  async markFailedIfPending(orderId: string, reason: string): Promise<boolean> {
+    const updated = await this.prisma.$executeRaw`
+      UPDATE "EmailNotification"
+      SET "status" = 'failed', "lastError" = ${reason.slice(0, LAST_ERROR_MAX_LENGTH)}
+      WHERE "orderId" = ${orderId} AND "type" = ${ORDER_CONFIRMATION_EMAIL}
+        AND "status" = 'pending'`;
+    return updated === 1;
+  }
+
+  /**
    * Takes the notification for one send attempt; null when it cannot be taken.
    * Returns the attempt number it set, which fences the result (see above).
    * `<> 'sent'` rather than `= 'pending'`: a `failed` notification may be sent

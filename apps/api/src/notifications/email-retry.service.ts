@@ -12,9 +12,18 @@ import { ORDER_CONFIRMATION_EMAIL } from './email-types';
 const REDIS_TIMEOUT_MS = 3_000;
 
 /**
- * Manual retry of a confirmation email that used up its attempts. Lives in
- * its own module, without the processor, because it is called from the API's
- * system tools: the one place where the API process talks to Redis.
+ * - `queued`: a job for the email is in the queue again.
+ * - `already_queued`: nothing was done, because a job for it is waiting or
+ *   running right now.
+ * - `not_found`: the order has no confirmation email that is still to be sent.
+ */
+export type EmailRetryOutcome = 'queued' | 'already_queued' | 'not_found';
+
+/**
+ * Manual retry of a confirmation email that nothing will send by itself any
+ * more. Lives in its own module, without the processor, because it is called
+ * from the API's system tools: the one place where the API process talks to
+ * Redis.
  */
 @Injectable()
 export class EmailRetryService {
@@ -25,9 +34,16 @@ export class EmailRetryService {
   ) {}
 
   /**
-   * Puts the failed confirmation email of the order back in the queue. False
-   * when the order has no failed one. Throws `TimeoutError` when Redis does
-   * not answer; nothing has changed then.
+   * Puts the confirmation email of the order back in the queue. Throws
+   * `TimeoutError` when Redis does not answer; nothing has changed then.
+   *
+   * Which emails: every one that is not `sent` and has no live job. Not only
+   * the `failed` ones, because a notification can be left `pending` with a
+   * dead job: when the last attempt could not record its failure (the
+   * database was away), or when the job is gone from Redis. Asking for
+   * `failed` would lock those out of the only tool that can recover them.
+   * So the notification says whether there is anything to send, and the job
+   * in Redis says whether someone is on it already.
    *
    * Why Redis directly and not a new outbox row: every email job of an order
    * has the same job id (`email-<orderId>`, that is what makes a duplicate
@@ -36,23 +52,27 @@ export class EmailRetryService {
    * retried; when it is gone (Redis was wiped, someone removed it) a new one
    * is added, built by the same route the relay uses.
    *
-   * Redis first, the database second. The job does not need the status to be
-   * `pending` (it sends anything that is not `sent`), so the status change is
-   * only what people see, and if it were done first and Redis then failed,
-   * the email would show "pending" with no job behind it.
+   * Redis first, the database second, and the database only if a job really
+   * was queued. The job does not need the status to be `pending` (it sends
+   * anything that is not `sent`), so the status change is only what people
+   * see: "pending" must mean that a job is behind it.
    */
-  async retryFailed(orderId: string): Promise<boolean> {
-    const where = { orderId, type: ORDER_CONFIRMATION_EMAIL, status: 'failed' } as const;
-    if ((await this.prisma.emailNotification.count({ where })) === 0) return false;
+  async retryFailed(orderId: string): Promise<EmailRetryOutcome> {
+    const unsent = { orderId, type: ORDER_CONFIRMATION_EMAIL, status: { not: 'sent' } } as const;
+    if ((await this.prisma.emailNotification.count({ where: unsent })) === 0) return 'not_found';
 
-    await withTimeout(this.requeue(orderId), REDIS_TIMEOUT_MS);
+    if (!(await withTimeout(this.requeue(orderId), REDIS_TIMEOUT_MS))) return 'already_queued';
 
     // Conditional: when the job was quick and the email is `sent` by now, it stays `sent`.
-    await this.prisma.emailNotification.updateMany({ where, data: { status: 'pending' } });
-    return true;
+    await this.prisma.emailNotification.updateMany({
+      where: { ...unsent, status: 'failed' },
+      data: { status: 'pending' },
+    });
+    return 'queued';
   }
 
-  private async requeue(orderId: string): Promise<void> {
+  /** True when this call put a job in the queue; false when one was there already. */
+  private async requeue(orderId: string): Promise<boolean> {
     const route = routeOutboxEvent(
       { type: 'order.paid', payload: { orderId } },
       { emailMaxAttempts: this.env.EMAIL_MAX_ATTEMPTS, emailBackoffMs: this.env.EMAIL_BACKOFF_MS },
@@ -63,13 +83,29 @@ export class EmailRetryService {
     const job = await this.emailQueue.getJob(route.options.jobId);
     const state = job ? await job.getState() : 'missing';
     if (job && state === 'failed') {
-      // Back to waiting with a full set of attempts and their backoff.
-      await job.retry('failed', { resetAttemptsMade: true, resetAttemptsStarted: true });
-    } else if (state === 'missing' || state === 'completed') {
-      // A completed job still holds the id; it has to go before a new add counts.
+      try {
+        // Back to waiting with a full set of attempts and their backoff.
+        await job.retry('failed', { resetAttemptsMade: true, resetAttemptsStarted: true });
+        return true;
+      } catch (error) {
+        // BullMQ refuses when the job has left the failed list since the
+        // line above: a second retry, a moment earlier, has queued it. That
+        // is what was asked for, so it is no error. Anything else is one.
+        if (await job.isFailed()) throw error;
+        return false;
+      }
+    }
+    if (!job || state === 'completed' || state === 'unknown') {
+      // A finished job still holds the id; it has to go before a new add counts.
       await job?.remove();
       await this.emailQueue.add(route.name, route.data, route.options);
+      return true;
     }
-    // Otherwise the job is waiting, delayed or active: it is on its way already.
+    // Waiting, delayed or active: a worker has it or will have it. That
+    // includes the moment after a last attempt failed, when the notification
+    // already says `failed` and BullMQ has not moved the job yet; queueing
+    // nothing and still showing "pending" then would strand the email, so
+    // the caller is told to try again.
+    return false;
   }
 }

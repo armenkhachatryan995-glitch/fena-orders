@@ -3,7 +3,7 @@ import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import type { Job, Queue } from 'bullmq';
 import { DomainError } from '../common/domain-error';
 import { TimeoutError, withTimeout } from '../common/with-timeout';
-import { EmailRetryService } from '../notifications/email-retry.service';
+import { type EmailRetryOutcome, EmailRetryService } from '../notifications/email-retry.service';
 import { EMAIL_FAILURE_MODE_SETTING } from '../notifications/email-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { QUEUE } from '../queues/queue-names';
@@ -69,11 +69,11 @@ export class SystemService {
     });
   }
 
-  /** Queues the failed confirmation email of the order again. */
+  /** Queues the unsent confirmation email of the order again. */
   async retryEmail(orderId: string): Promise<void> {
-    let retried: boolean;
+    let outcome: EmailRetryOutcome;
     try {
-      retried = await this.emailRetry.retryFailed(orderId);
+      outcome = await this.emailRetry.retryFailed(orderId);
     } catch (error) {
       if (!(error instanceof TimeoutError)) throw error;
       throw new DomainError(
@@ -82,11 +82,21 @@ export class SystemService {
         HttpStatus.SERVICE_UNAVAILABLE,
       );
     }
-    if (!retried) {
+    if (outcome === 'not_found') {
+      // The code keeps its name: it is part of the published error list.
       throw new DomainError(
         'FAILED_EMAIL_NOT_FOUND',
-        'This order has no failed confirmation email',
+        'This order has no confirmation email that is still to be sent',
         HttpStatus.NOT_FOUND,
+      );
+    }
+    if (outcome === 'already_queued') {
+      // 409 and not 202: nothing was queued by this request, and the caller
+      // should be able to tell. Repeating the request later is safe.
+      throw new DomainError(
+        'EMAIL_RETRY_NOT_NEEDED',
+        'A job for this email is already waiting or running; try again if it fails',
+        HttpStatus.CONFLICT,
       );
     }
   }
