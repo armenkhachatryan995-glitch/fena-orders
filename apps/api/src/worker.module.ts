@@ -5,6 +5,7 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { OutboxRelayModule } from './outbox/outbox-relay.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { QueuesModule } from './queues/queues.module';
+import { RefundWorkerModule } from './refunds/refund-worker.module';
 
 /**
  * The worker process: everything that happens outside an API request. It has
@@ -19,6 +20,7 @@ import { QueuesModule } from './queues/queues.module';
     OutboxRelayModule,
     ExpiryModule,
     NotificationsModule,
+    RefundWorkerModule,
   ],
 })
 export class WorkerModule {}
