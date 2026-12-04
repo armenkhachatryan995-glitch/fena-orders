@@ -173,6 +173,9 @@ model Refund {
   status      RefundStatus @default(pending)
   requestedAt DateTime     @default(now()) @db.Timestamptz(3)
   completedAt DateTime?    @db.Timestamptz(3)
+
+  /// For the refund sweep: pending refunds, longest pending first.
+  @@index([status, requestedAt])
 }
 
 /// One email owed to the customer of an order. Created `pending` in the

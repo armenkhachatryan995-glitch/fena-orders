@@ -19,6 +19,14 @@ const envSchema = z.object({
   EMAIL_MAX_ATTEMPTS: positiveInt,
   EMAIL_BACKOFF_MS: nonNegativeInt,
   REFUND_SIMULATED_DELAY_MS: nonNegativeInt,
+  REFUND_SWEEP_SECONDS: positiveInt,
+  /**
+   * Age at which the sweep completes a refund that is still pending. Keep it
+   * well above what the refund job needs when all is well (5 attempts of
+   * REFUND_SIMULATED_DELAY_MS each, plus 1+2+4+8 s of backoff between them),
+   * so that the sweep only acts when the job is lost or has given up.
+   */
+  REFUND_SWEEP_AFTER_SECONDS: positiveInt,
   ENABLE_SYSTEM_TOOLS: z.enum(['true', 'false']).transform((value) => value === 'true'),
   API_PORT: positiveInt,
   WEB_ORIGIN: z.string().url(),

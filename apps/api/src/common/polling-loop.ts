@@ -1,6 +1,6 @@
 /**
  * Runs a task on a fixed interval, for the background loops of the worker
- * (outbox relay, expiry sweep).
+ * (outbox relay, expiry sweep, refund sweep).
  *
  * - Runs never overlap: a tick that arrives while the previous run is still
  *   going is skipped, so a slow run cannot pile up behind itself.

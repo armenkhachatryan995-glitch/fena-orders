@@ -63,6 +63,7 @@ const WORKER_ONLY_PROVIDERS: string[] = [
   'EmailProcessor',
   'RefundProcessingService',
   'RefundProcessor',
+  'RefundSweep',
   // The mailer: the API never sends email.
   'Symbol(MAILER)',
 ];

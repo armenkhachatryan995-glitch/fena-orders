@@ -1,5 +1,5 @@
 import type { AddressInfo } from 'node:net';
-import type { INestApplication } from '@nestjs/common';
+import { type INestApplication, Logger } from '@nestjs/common';
 import type { TestingModule } from '@nestjs/testing';
 import { Prisma } from '@prisma/client';
 import type { Job } from 'bullmq';
@@ -9,10 +9,12 @@ import { ENV } from '../src/config/config.module';
 import { loadEnv } from '../src/config/env';
 import { ExpiryService } from '../src/expiry/expiry.service';
 import { MAILER } from '../src/notifications/mailer';
+import { OutboxRelayService } from '../src/outbox/outbox-relay.service';
 import { OutboxService } from '../src/outbox/outbox.service';
 import { QUEUE } from '../src/queues/queue-names';
 import { RefundProcessingService } from '../src/refunds/refund-processing.service';
 import { RefundProcessor } from '../src/refunds/refund.processor';
+import { RefundSweep } from '../src/refunds/refund.sweep';
 import { createTestApp } from './helpers/app';
 import { closeDb, db, dbNow, resetDb } from './helpers/db';
 import { releaseTogether } from './helpers/locks';
@@ -24,6 +26,8 @@ import { createTestWorker } from './helpers/worker';
 /** Seed stock of the two products every test order contains. */
 const OAK_TABLE_STOCK = 12;
 const HEADPHONES_STOCK = 30;
+/** REFUND_SWEEP_AFTER_SECONDS of the test environment (test/helpers/test-env.ts). */
+const SWEEP_AFTER_SECONDS = 120;
 
 describe('refunds', () => {
   let app: INestApplication;
@@ -31,6 +35,7 @@ describe('refunds', () => {
   /** Built, not started: tests call the services by hand. */
   let worker: TestingModule;
   let processing: RefundProcessingService;
+  let sweep: RefundSweep;
   let keyCounter = 0;
 
   const createWorker = (start = false, env: Partial<ReturnType<typeof loadEnv>> = {}) =>
@@ -51,6 +56,7 @@ describe('refunds', () => {
     baseUrl = `http://127.0.0.1:${port}`;
     worker = await createWorker();
     processing = worker.get(RefundProcessingService);
+    sweep = worker.get(RefundSweep);
   });
 
   beforeEach(async () => {
@@ -70,8 +76,11 @@ describe('refunds', () => {
   });
 
   const newKey = () => `refund-test-key-${++keyCounter}`;
-  /** 2 oak tables and 3 headphones for Alice, with her single-use furniture coupon. */
-  const place = async (): Promise<string> => {
+  /**
+   * 2 oak tables and 3 headphones for Alice. The first order of a test holds
+   * her single-use furniture coupon; pass `coupon: false` for further orders.
+   */
+  const place = async ({ coupon = true } = {}): Promise<string> => {
     const response = await request(baseUrl)
       .post('/orders')
       .set('Idempotency-Key', newKey())
@@ -81,7 +90,7 @@ describe('refunds', () => {
           { productId: 'prod_oak_table', quantity: 2 },
           { productId: 'prod_headphones', quantity: 3 },
         ],
-        couponCode: 'SOFA20',
+        ...(coupon ? { couponCode: 'SOFA20' } : {}),
       });
     expect(response.status).toBe(201);
     return response.body.id as string;
@@ -93,8 +102,8 @@ describe('refunds', () => {
       .send({ outcome: 'succeed' });
     expect(response.status).toBe(201);
   };
-  const placeAndPay = async (): Promise<string> => {
-    const orderId = await place();
+  const placeAndPay = async (options?: { coupon?: boolean }): Promise<string> => {
+    const orderId = await place(options);
     await pay(orderId);
     return orderId;
   };
@@ -103,11 +112,28 @@ describe('refunds', () => {
     request(baseUrl)
       .post(`/orders/${orderId}/refund`)
       .then((response) => response);
-  const placePayAndRequestRefund = async (): Promise<string> => {
-    const orderId = await placeAndPay();
+  const placePayAndRequestRefund = async (options?: { coupon?: boolean }): Promise<string> => {
+    const orderId = await placeAndPay(options);
     expect((await refund(orderId)).status).toBe(202);
     return orderId;
   };
+  /**
+   * Makes the refund of the order look as if it was requested that long ago,
+   * measured on the database clock: time is moved in the data, never waited out.
+   */
+  const ageRefund = async (orderId: string, seconds: number): Promise<void> => {
+    const updated = await db.$executeRaw`
+      UPDATE "Refund" SET "requestedAt" = now() - ${seconds}::int * interval '1 second'
+      WHERE "orderId" = ${orderId}`;
+    if (updated !== 1) throw new Error(`Order ${orderId} has no refund`);
+  };
+  /** A refund that has been pending for far longer than the sweep allows. */
+  const placeStaleRefund = async (seconds = SWEEP_AFTER_SECONDS * 2, coupon = true) => {
+    const orderId = await placePayAndRequestRefund({ coupon });
+    await ageRefund(orderId, seconds);
+    return orderId;
+  };
+  const refundJob = (orderId: string) => testQueues()[QUEUE.refund].getJob(`refund-${orderId}`);
   const order = (id: string) => db.order.findUniqueOrThrow({ where: { id } });
   const refundOf = (orderId: string) => db.refund.findUnique({ where: { orderId } });
   const refundEvents = () => db.outboxEvent.findMany({ where: { type: 'refund.requested' } });
@@ -342,6 +368,219 @@ describe('refunds', () => {
         await slowWorker.close();
       }
       expect((await order(orderId)).paymentStatus).toBe('refunded');
+    });
+  });
+
+  /** The safety net for a refund whose job never completes it. */
+  describe('sweep', () => {
+    const reserved = (orders: number) => ({
+      table: OAK_TABLE_STOCK - 2 * orders,
+      headphones: HEADPHONES_STOCK - 3 * orders,
+    });
+
+    it('completes a refund whose job was lost after the relay had published it', async () => {
+      const orderId = await placePayAndRequestRefund();
+      await expect(worker.get(OutboxRelayService).tick()).resolves.toBeGreaterThanOrEqual(1);
+      expect(await refundJob(orderId)).toBeDefined();
+      // Redis is wiped. The outbox row is published, so the relay is done
+      // with it: from here on nothing but the sweep knows about the refund.
+      await resetQueues();
+      await ageRefund(orderId, SWEEP_AFTER_SECONDS + 1);
+
+      await expect(sweep.sweep()).resolves.toEqual({ selected: 1, completed: 1 });
+
+      expect(await order(orderId)).toMatchObject({
+        paymentStatus: 'refunded',
+        status: 'cancelled',
+      });
+      expect((await refundOf(orderId))?.status).toBe('completed');
+      expect(await stock()).toEqual(RETURNED);
+      // Nothing is left for the next sweep, and the stock is not returned again.
+      await expect(sweep.sweep()).resolves.toEqual({ selected: 0, completed: 0 });
+      expect(await stock()).toEqual(RETURNED);
+    });
+
+    it('leaves a pending refund alone until it is old enough', async () => {
+      // One just requested, one a little younger than the threshold: both are
+      // still the job's to complete.
+      const fresh = await placePayAndRequestRefund();
+      const young = await placeStaleRefund(SWEEP_AFTER_SECONDS - 30, false);
+
+      await expect(sweep.sweep()).resolves.toEqual({ selected: 0, completed: 0 });
+
+      for (const orderId of [fresh, young]) {
+        expect((await order(orderId)).paymentStatus).toBe('refund_pending');
+        expect((await refundOf(orderId))?.status).toBe('pending');
+      }
+      expect(await stock()).toEqual(reserved(2));
+    });
+
+    it('returns the stock once when two sweeps go for the same refund at the same moment', async () => {
+      const orderId = await placeStaleRefund();
+      const secondWorker = await createWorker();
+      try {
+        // Selecting takes no lock, so both sweeps find the refund. Its row is
+        // held until both are waiting for it inside `complete`.
+        const lockRefund = Prisma.sql`SELECT 1 FROM "Refund" WHERE "orderId" = ${orderId} FOR UPDATE`;
+        const results = await releaseTogether(lockRefund, 2, () =>
+          Promise.all([sweep.sweep(), secondWorker.get(RefundSweep).sweep()]),
+        );
+
+        expect(results.map(({ selected }) => selected)).toEqual([1, 1]);
+        expect(results[0].completed + results[1].completed).toBe(1);
+      } finally {
+        await secondWorker.close();
+      }
+      expect((await order(orderId)).paymentStatus).toBe('refunded');
+      expect(await stock()).toEqual(RETURNED);
+    });
+
+    it('takes the longest pending refunds first, up to its batch size', async () => {
+      const recent = await placeStaleRefund(SWEEP_AFTER_SECONDS + 10);
+      const oldest = await placeStaleRefund(SWEEP_AFTER_SECONDS + 600, false);
+      const older = await placeStaleRefund(SWEEP_AFTER_SECONDS + 300, false);
+
+      await expect(sweep.sweep(2)).resolves.toEqual({ selected: 2, completed: 2 });
+
+      expect((await order(oldest)).paymentStatus).toBe('refunded');
+      expect((await order(older)).paymentStatus).toBe('refunded');
+      expect((await order(recent)).paymentStatus).toBe('refund_pending');
+    });
+
+    it('carries on and reports it when one refund cannot be completed', async () => {
+      const broken = await placeStaleRefund(SWEEP_AFTER_SECONDS + 600);
+      const healthy = await placeStaleRefund(SWEEP_AFTER_SECONDS + 10, false);
+      // The state `complete` refuses to paper over: a pending refund on an
+      // order that is not `refund_pending`.
+      await db.order.update({ where: { id: broken }, data: { paymentStatus: 'paid' } });
+      const logged = jest.spyOn(Logger.prototype, 'error');
+
+      await expect(sweep.sweep()).resolves.toEqual({ selected: 2, completed: 1 });
+
+      expect((await refundOf(broken))?.status).toBe('pending');
+      expect((await order(healthy)).paymentStatus).toBe('refunded');
+      expect(await stock()).toEqual(reserved(1));
+      expect(
+        logged.mock.calls.some(([message]) => String(message).includes(`order ${broken}`)),
+      ).toBe(true);
+    });
+
+    it('drains a backlog batch after batch, without spinning when a batch makes no progress', async () => {
+      for (let index = 0; index < 3; index++) await placeStaleRefund(undefined, index === 0);
+
+      await sweep.drain(2);
+
+      expect(await db.refund.count({ where: { status: 'pending' } })).toBe(0);
+      expect(await stock()).toEqual(RETURNED);
+
+      for (let index = 0; index < 3; index++) await placeStaleRefund(undefined, false);
+      const complete = jest.spyOn(processing, 'complete').mockRejectedValue(new Error('deadlock'));
+
+      await sweep.drain(2);
+
+      // One batch, no progress: the rest is left to the next poll.
+      expect(complete).toHaveBeenCalledTimes(2);
+    });
+
+    it('stops between batches on shutdown instead of draining the whole backlog', async () => {
+      for (let index = 0; index < 5; index++) await placeStaleRefund(undefined, index === 0);
+      const stopping = await createWorker();
+      const stoppingSweep = stopping.get(RefundSweep);
+      const service = stopping.get(RefundProcessingService);
+      const realComplete = service.complete.bind(service);
+      let firstBatchStarted!: () => void;
+      const batchRunning = new Promise<void>((resolve) => (firstBatchStarted = resolve));
+      let letBatchFinish!: () => void;
+      const gate = new Promise<void>((resolve) => (letBatchFinish = resolve));
+      jest.spyOn(service, 'complete').mockImplementation(async (orderId) => {
+        firstBatchStarted();
+        await gate;
+        return realComplete(orderId);
+      });
+      const draining = stoppingSweep.drain(2);
+      await batchRunning;
+      // The batch is held until the sweep has been told to stop. The hook then
+      // waits for this hand-started drain as the loop does for its own run.
+      const realDestroy = stoppingSweep.onModuleDestroy.bind(stoppingSweep);
+      jest.spyOn(stoppingSweep, 'onModuleDestroy').mockImplementation(async () => {
+        await realDestroy();
+        letBatchFinish();
+        await draining;
+      });
+
+      await stopping.close();
+
+      // The batch of 2 in flight was finished; 3 refunds wait for the next worker.
+      expect(await db.refund.count({ where: { status: 'pending' } })).toBe(3);
+    });
+
+    describe('started worker', () => {
+      it('logs a refund job that used up its attempts; the sweep then completes the refund', async () => {
+        const orderId = await placePayAndRequestRefund();
+        // The job the relay would add, with a single attempt so that it is
+        // exhausted at once. The relay's own publish of the event is then a
+        // duplicate of this job id and adds nothing.
+        await testQueues()[QUEUE.refund].add(
+          'process-refund',
+          { orderId },
+          { jobId: `refund-${orderId}`, attempts: 1 },
+        );
+        const started = await createWorker(true);
+        try {
+          jest
+            .spyOn(started.get(RefundProcessingService), 'complete')
+            .mockRejectedValueOnce(new Error('database is gone'));
+          const logged = jest.spyOn(Logger.prototype, 'error');
+
+          await waitFor(
+            async () =>
+              logged.mock.calls.some(([message]) =>
+                /Refund job refund-.*attempt 1 of 1.*database is gone/.test(String(message)),
+              )
+                ? true
+                : undefined,
+            5_000,
+            'the failed refund job to be logged',
+          );
+          // The failed job keeps its id, so nothing in Redis will run again.
+          await waitFor(
+            async () =>
+              (await (await refundJob(orderId))?.getState()) === 'failed' ? true : undefined,
+            5_000,
+            'the refund job to be in the failed list',
+          );
+          expect((await order(orderId)).paymentStatus).toBe('refund_pending');
+
+          await ageRefund(orderId, SWEEP_AFTER_SECONDS + 1);
+          await expect(started.get(RefundSweep).sweep()).resolves.toEqual({
+            selected: 1,
+            completed: 1,
+          });
+
+          expect((await order(orderId)).paymentStatus).toBe('refunded');
+          expect(await stock()).toEqual(RETURNED);
+        } finally {
+          await started.close();
+        }
+      });
+
+      it('sweeps by itself: a refund whose event and job were lost is completed with no further call', async () => {
+        const orderId = await placeStaleRefund();
+        await db.outboxEvent.deleteMany();
+        const started = await createWorker(true, { REFUND_SWEEP_SECONDS: 1 });
+        try {
+          await waitFor(
+            async () => ((await order(orderId)).paymentStatus === 'refunded' ? true : undefined),
+            10_000,
+            `order ${orderId} to be refunded`,
+          );
+
+          expect(await refundJob(orderId)).toBeUndefined();
+          expect(await stock()).toEqual(RETURNED);
+        } finally {
+          await started.close();
+        }
+      });
     });
   });
 

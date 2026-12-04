@@ -36,7 +36,7 @@ export class RefundProcessor extends DrainingWorkerHost {
 
   /**
    * A failed attempt is otherwise silent. After the last one the job stays in
-   * the failed list and the order stays `refund_pending`.
+   * the failed list and the sweep completes the refund instead.
    */
   @OnWorkerEvent('failed')
   onFailed(job: Job<{ orderId: string }> | undefined, error: Error): void {
