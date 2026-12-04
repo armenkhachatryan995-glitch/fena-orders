@@ -9,7 +9,7 @@ import { PaymentAttempts } from '../components/PaymentAttempts';
 import { PriceBreakdown } from '../components/PriceBreakdown';
 import { Badge, OrderStatusBadge, PaymentStatusBadge } from '../components/StatusBadge';
 import { formatDateTime } from '../lib/dates';
-import { EMAIL_STATUS, describeDiscount, shortId } from '../lib/labels';
+import { EMAIL_STATUS, shortId } from '../lib/labels';
 import { formatMoney } from '../lib/money';
 
 export function OrderPage() {
@@ -127,13 +127,8 @@ export function OrderPage() {
 
         <div className="stack">
           <section className="card" aria-labelledby="order-total">
-            <h2 id="order-total">Total</h2>
+            <h2 id="order-total">Price</h2>
             <PriceBreakdown summary={data} />
-            {data.coupon && (
-              <p className="muted small order-coupon">
-                Coupon {data.coupon.code}: {describeDiscount(data.coupon)}.
-              </p>
-            )}
           </section>
 
           <section className="card" aria-labelledby="order-email">

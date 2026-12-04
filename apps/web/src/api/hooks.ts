@@ -147,3 +147,19 @@ export function useRefundOrder(orderId: string) {
     onError: () => void queryClient.invalidateQueries({ queryKey: queryKeys.order(orderId) }),
   });
 }
+
+const SYSTEM_POLL_MS = 2000;
+
+/** With ENABLE_SYSTEM_TOOLS=false the API has no /system routes at all: they answer 404. */
+export function systemToolsDisabled(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404;
+}
+
+/** The demo overview, refreshed every 2 s. Stops asking once it knows the tools are off. */
+export function useSystemOverview() {
+  return useQuery({
+    queryKey: queryKeys.system(),
+    queryFn: ({ signal }) => api.systemOverview(signal),
+    refetchInterval: (query) => (systemToolsDisabled(query.state.error) ? false : SYSTEM_POLL_MS),
+  });
+}

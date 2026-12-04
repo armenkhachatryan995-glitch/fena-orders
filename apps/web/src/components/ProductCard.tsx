@@ -22,17 +22,17 @@ export function ProductCard({ product, currency, quantity, onQuantityChange }: P
         <h2 className="product-name">{product.name}</h2>
         <p className="muted">{product.shortDescription}</p>
       </div>
+      <p className={product.orderable ? 'muted small' : 'small product-unavailable'}>
+        {availability}
+      </p>
       <div className="product-footer">
         <div>
           {product.priceMinor !== null && (
-            <p className="product-price numeric">
-              {formatMoney(product.priceMinor, currency)}{' '}
-              <span className="muted small">excl. VAT</span>
-            </p>
+            <>
+              <p className="product-price numeric">{formatMoney(product.priceMinor, currency)}</p>
+              <p className="muted small">excl. VAT</p>
+            </>
           )}
-          <p className={product.orderable ? 'muted small' : 'small product-unavailable'}>
-            {availability}
-          </p>
         </div>
         {/* Both states of this slot are 44px high, so adding does not move the page. */}
         {!product.orderable ? (
