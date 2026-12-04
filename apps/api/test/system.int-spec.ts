@@ -319,6 +319,8 @@ describe('system demo tools', () => {
             attempts: 3,
             lastError: 'SMTP connection refused',
             sentAt: null,
+            // The last send attempt: what the email sweep measures idle time from.
+            lastActivityAt: (await notification(orderId)).lastActivityAt.toISOString(),
             // Shown here and nowhere in the customer API.
             recipient: 'alice@example.test',
           },

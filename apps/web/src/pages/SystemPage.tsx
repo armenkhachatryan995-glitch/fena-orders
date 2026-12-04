@@ -144,6 +144,7 @@ export function SystemPage() {
                   <th scope="col">Attempts</th>
                   <th scope="col">Last error</th>
                   <th scope="col">Sent</th>
+                  <th scope="col">Last activity</th>
                   <th scope="col">
                     <span className="visually-hidden">Action</span>
                   </th>
@@ -275,6 +276,7 @@ function EmailRow({ email, retrying, onRetry }: EmailRowProps) {
       </td>
       <td data-label="Last error">{email.lastError ?? '—'}</td>
       <td data-label="Sent">{email.sentAt ? formatTime(email.sentAt) : '—'}</td>
+      <td data-label="Last activity">{formatTime(email.lastActivityAt)}</td>
       <td data-label="Action">
         {/* The server decides whether a retry makes sense; a sent email needs none. */}
         {email.status !== 'sent' && (

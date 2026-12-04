@@ -155,6 +155,13 @@ export class SystemEmailDto {
   @ApiProperty({ type: Date, nullable: true })
   sentAt!: Date | null;
 
+  @ApiProperty({
+    type: Date,
+    description:
+      'Creation, latest send attempt or latest automatic retry. An unsent email is queued again by itself once this is EMAIL_SWEEP_AFTER_SECONDS ago.',
+  })
+  lastActivityAt!: Date;
+
   @ApiProperty({ example: 'alice@example.test', description: 'Not part of the customer API.' })
   recipient!: string;
 }

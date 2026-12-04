@@ -1,13 +1,18 @@
 import { Module } from '@nestjs/common';
 import { ENV, type Env } from '../config/config.module';
 import { QueuesModule } from '../queues/queues.module';
+import { EmailRetryModule } from './email-retry.module';
 import { EmailProcessor } from './email.processor';
+import { EmailSweep } from './email.sweep';
 import { MAILER, SmtpMailer } from './mailer';
 import { NotificationsService } from './notifications.service';
 
-/** Sending of emails: the job processor and the mailer. Worker process only. */
+/**
+ * Sending of emails: the job processor, the mailer and the sweep that queues
+ * unsent emails again. Worker process only.
+ */
 @Module({
-  imports: [QueuesModule],
+  imports: [QueuesModule, EmailRetryModule],
   providers: [
     {
       provide: MAILER,
@@ -17,6 +22,7 @@ import { NotificationsService } from './notifications.service';
     },
     NotificationsService,
     EmailProcessor,
+    EmailSweep,
   ],
   exports: [NotificationsService],
 })

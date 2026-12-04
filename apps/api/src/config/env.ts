@@ -18,6 +18,16 @@ const envSchema = z.object({
   OUTBOX_PUBLISH_TIMEOUT_MS: positiveInt,
   EMAIL_MAX_ATTEMPTS: positiveInt,
   EMAIL_BACKOFF_MS: nonNegativeInt,
+  EMAIL_SWEEP_SECONDS: positiveInt,
+  /**
+   * How long an unsent email must have been left alone before the sweep queues
+   * it again. Keep it well above what one email job needs (EMAIL_MAX_ATTEMPTS
+   * sends with EMAIL_BACKOFF_MS doubling between them, about 30 s by default),
+   * so that the sweep only acts when the job has given up or is lost.
+   */
+  EMAIL_SWEEP_AFTER_SECONDS: positiveInt,
+  /** Age of an unsent email at which the sweep stops retrying it; see EmailSweep. */
+  EMAIL_GIVE_UP_AFTER_SECONDS: positiveInt,
   REFUND_SIMULATED_DELAY_MS: nonNegativeInt,
   REFUND_SWEEP_SECONDS: positiveInt,
   /**

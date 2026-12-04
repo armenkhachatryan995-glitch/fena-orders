@@ -23,7 +23,8 @@ export class EmailProcessor extends DrainingWorkerHost {
    * A failed send is thrown, and BullMQ retries the job with exponential
    * backoff up to `EMAIL_MAX_ATTEMPTS` (set on the job by the outbox route).
    * After the last attempt the job stays in the failed list and the
-   * notification is `failed`, until someone retries it by hand.
+   * notification is `failed`, until the email sweep (see EmailSweep) or
+   * someone by hand queues it again.
    *
    * `busy` (another worker is sending this very email) is neither success nor
    * failure: the job goes back to the delayed set until that worker's claim
@@ -54,8 +55,8 @@ export class EmailProcessor extends DrainingWorkerHost {
    *
    * `finishedOn` is set only when the job has failed for good; an attempt
    * that will be retried leaves it empty. This is best effort: if the write
-   * fails too, the email stays `pending` and the manual retry still takes it
-   * (see EmailRetryService).
+   * fails too, the email stays `pending`, and the sweep and the manual retry
+   * still take it (see EmailRetryService).
    */
   @OnWorkerEvent('failed')
   async onFailed(job: Job<{ orderId: string }> | undefined, error: Error): Promise<void> {

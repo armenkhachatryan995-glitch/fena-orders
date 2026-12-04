@@ -123,10 +123,8 @@ export class SystemService {
 
   private async recentEmails(): Promise<SystemEmailDto[]> {
     const rows = await this.prisma.emailNotification.findMany({
-      // Newest first. A notification has no timestamp of its own until it is
-      // sent, but it is created by the payment, so the order's `paidAt` is its
-      // age; sorting through the relation is fine for a demo page of 50 rows.
-      orderBy: [{ order: { paidAt: 'desc' } }, { id: 'desc' }],
+      // Newest first: a notification is created by the payment.
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: EMAILS_SHOWN,
       select: {
         orderId: true,
@@ -135,6 +133,7 @@ export class SystemService {
         attempts: true,
         lastError: true,
         sentAt: true,
+        lastActivityAt: true,
         order: { select: { customer: { select: { email: true } } } },
       },
     });

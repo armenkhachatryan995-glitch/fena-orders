@@ -202,6 +202,8 @@ export interface SystemEmail {
   attempts: number;
   lastError: string | null;
   sentAt: string | null;
+  /** Creation, latest send attempt or latest automatic retry by the email sweep. */
+  lastActivityAt: string;
   recipient: string;
 }
 

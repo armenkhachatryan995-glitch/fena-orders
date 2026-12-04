@@ -1,11 +1,14 @@
-import type { INestApplication } from '@nestjs/common';
+import { type INestApplication, Logger } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { DelayedError, Job } from 'bullmq';
 import request from 'supertest';
-import { ConfigModule } from '../src/config/config.module';
+import { TimeoutError } from '../src/common/with-timeout';
+import { ConfigModule, ENV } from '../src/config/config.module';
+import { loadEnv } from '../src/config/env';
 import { EmailRetryModule } from '../src/notifications/email-retry.module';
 import { EmailRetryService } from '../src/notifications/email-retry.service';
 import { EmailProcessor } from '../src/notifications/email.processor';
+import { EmailSweep } from '../src/notifications/email.sweep';
 import { MAILER, type MailMessage } from '../src/notifications/mailer';
 import { EMAIL_FAILURE_MODE_SETTING } from '../src/notifications/email-types';
 import {
@@ -13,16 +16,22 @@ import {
   SEND_LEASE_MS,
   SEND_TIMEOUT_MS,
 } from '../src/notifications/notifications.service';
+import { OutboxRelayService } from '../src/outbox/outbox-relay.service';
 import { PrismaModule } from '../src/prisma/prisma.module';
 import { QUEUE } from '../src/queues/queue-names';
 import { createTestApp } from './helpers/app';
+import { Prisma } from '@prisma/client';
 import { closeDb, db, dbNow, resetDb } from './helpers/db';
+import { releaseTogether } from './helpers/locks';
 import { FakeMailer } from './helpers/mailer';
 import { closeQueues, resetQueues, testQueues, waitFor } from './helpers/queues';
 import { createTestWorker } from './helpers/worker';
 
 /** EMAIL_MAX_ATTEMPTS of the test environment (test/helpers/test-env.ts). */
 const MAX_ATTEMPTS = 3;
+/** EMAIL_SWEEP_AFTER_SECONDS and EMAIL_GIVE_UP_AFTER_SECONDS of the test environment. */
+const SWEEP_AFTER_SECONDS = 300;
+const GIVE_UP_AFTER_SECONDS = 86_400;
 
 describe('order confirmation email', () => {
   let app: INestApplication;
@@ -50,15 +59,15 @@ describe('order confirmation email', () => {
   });
 
   const newKey = () => `email-test-key-${++keyCounter}`;
-  /** A paid order of Alice: 2 oak tables with her furniture coupon. */
-  const placeAndPay = async (): Promise<string> => {
+  /** A paid order of Alice: 2 oak tables, with her (single-use) furniture coupon unless told not to. */
+  const placeAndPay = async ({ coupon = true } = {}): Promise<string> => {
     const placed = await request(app.getHttpServer())
       .post('/orders')
       .set('Idempotency-Key', newKey())
       .send({
         email: 'alice@example.test',
         items: [{ productId: 'prod_oak_table', quantity: 2 }],
-        couponCode: 'SOFA20',
+        ...(coupon ? { couponCode: 'SOFA20' } : {}),
       });
     expect(placed.status).toBe(201);
     const paid = await request(app.getHttpServer())
@@ -91,6 +100,16 @@ describe('order confirmation email', () => {
       `the email of order ${orderId} to become ${status}`,
     );
 
+  const waitForJobState = (orderId: string, state: string, jobId = `email-${orderId}`) =>
+    waitFor(
+      async () => {
+        const job = await testQueues()[QUEUE.email].getJob(jobId);
+        return (await job?.getState()) === state ? job : undefined;
+      },
+      10_000,
+      `job ${jobId} to be ${state}`,
+    );
+
   /** The worker is built but not started: each test calls the service by hand. */
   describe('sending', () => {
     let worker: TestingModule;
@@ -115,6 +134,34 @@ describe('order confirmation email', () => {
         sentAt: null,
       });
       expect(mailer.calls).toBe(0);
+    });
+
+    it('is dated by the database clock: created at the moment of the payment', async () => {
+      const orderId = await placeAndPay();
+
+      // `paidAt` is the database's `now()` of the payment transaction. Prisma's
+      // own default would be the clock of the API instance, a different moment.
+      const { paidAt } = await order(orderId);
+      expect(await notification(orderId)).toMatchObject({
+        createdAt: paidAt,
+        lastActivityAt: paidAt,
+      });
+    });
+
+    it('notes the moment of every send attempt, on the database clock', async () => {
+      const orderId = await placeAndPay();
+      await db.emailNotification.updateMany({
+        where: { orderId },
+        data: { lastActivityAt: await dbNow(-3_600_000) },
+      });
+      mailer.failTimes(1);
+      const before = await dbNow();
+
+      await expect(notifications.sendOrderConfirmation(orderId)).rejects.toThrow();
+
+      const { lastActivityAt } = await notification(orderId);
+      expect(lastActivityAt.getTime()).toBeGreaterThanOrEqual(before.getTime());
+      expect(lastActivityAt.getTime()).toBeLessThanOrEqual((await dbNow()).getTime());
     });
 
     it('sends the confirmation to the customer and marks it sent on the database clock', async () => {
@@ -440,16 +487,6 @@ describe('order confirmation email', () => {
       await worker.close();
     });
 
-    const waitForJobState = (orderId: string, state: string, jobId = `email-${orderId}`) =>
-      waitFor(
-        async () => {
-          const job = await testQueues()[QUEUE.email].getJob(jobId);
-          return (await job?.getState()) === state ? job : undefined;
-        },
-        10_000,
-        `job ${jobId} to be ${state}`,
-      );
-
     it('sends one confirmation for a paid order', async () => {
       const orderId = await placeAndPay();
 
@@ -758,6 +795,289 @@ describe('order confirmation email', () => {
 
         expect(await notification(orderId)).toMatchObject({ status: 'sent', lastError: null });
       });
+    });
+  });
+
+  /**
+   * The slow second tier of retries: unsent emails that nothing has touched
+   * for EMAIL_SWEEP_AFTER_SECONDS are queued again. `worker` is built but not
+   * started, so no job runs unless a test starts a second, running worker.
+   */
+  describe('sweep', () => {
+    let worker: TestingModule;
+    let sweep: EmailSweep;
+    let others: TestingModule[];
+
+    beforeEach(async () => {
+      worker = await createWorker();
+      sweep = worker.get(EmailSweep);
+      others = [];
+    });
+
+    afterEach(async () => {
+      for (const other of [...others, worker]) await other.close();
+    });
+
+    const another = async (start: boolean): Promise<TestingModule> => {
+      const other = await createWorker(start);
+      others.push(other);
+      return other;
+    };
+
+    /**
+     * Makes the email look untouched for `idleSeconds` and created
+     * `createdSecondsAgo` ago, on the database clock: time is moved in the
+     * data, never waited out.
+     */
+    const age = async (orderId: string, idleSeconds: number, createdSecondsAgo = idleSeconds) => {
+      const updated = await db.$executeRaw`
+        UPDATE "EmailNotification"
+        SET "lastActivityAt" = now() - ${idleSeconds}::int * interval '1 second',
+            "createdAt" = now() - ${createdSecondsAgo}::int * interval '1 second'
+        WHERE "orderId" = ${orderId}`;
+      if (updated !== 1) throw new Error(`Order ${orderId} has no email`);
+    };
+
+    /**
+     * A paid order whose email job never reached Redis or was lost there:
+     * the notification is `pending` and nothing is behind it.
+     */
+    const placeOrphan = async (idleSeconds = SWEEP_AFTER_SECONDS * 2, coupon = true) => {
+      const orderId = await placeAndPay({ coupon });
+      await db.outboxEvent.deleteMany();
+      await age(orderId, idleSeconds);
+      return orderId;
+    };
+
+    /** An email that a running worker has given up on: `failed`, job in the failed list. */
+    const placeFailed = async (): Promise<string> => {
+      await another(true);
+      mailer.failAlways();
+      const orderId = await placeAndPay();
+      await waitForStatus(orderId, 'failed');
+      await waitForJobState(orderId, 'failed');
+      return orderId;
+    };
+
+    const emailJobs = () => testQueues()[QUEUE.email].getJobCountByTypes('waiting', 'active');
+
+    it('sends a failed email by itself once the mail server is back and the email has been idle long enough', async () => {
+      const orderId = await placeFailed();
+      mailer.recover();
+      await age(orderId, SWEEP_AFTER_SECONDS + 1);
+
+      await expect(sweep.sweep()).resolves.toEqual({ taken: 1, queued: 1 });
+
+      await waitForStatus(orderId, 'sent');
+      expect(mailer.sent).toHaveLength(1);
+      expect(await notification(orderId)).toMatchObject({
+        attempts: MAX_ATTEMPTS + 1,
+        lastError: null,
+      });
+      // Nothing is left for the next sweep.
+      await expect(sweep.sweep()).resolves.toEqual({ taken: 0, queued: 0 });
+    });
+
+    it('creates the job again when it was lost from Redis, and the email is sent', async () => {
+      const orderId = await placeAndPay();
+      await expect(worker.get(OutboxRelayService).tick()).resolves.toBeGreaterThanOrEqual(1);
+      expect(await emailJob(orderId)).toBeDefined();
+      // Redis is wiped. The outbox row is published, so the relay is done
+      // with it: from here on nothing but the sweep knows about the email.
+      await resetQueues();
+      await age(orderId, SWEEP_AFTER_SECONDS + 1);
+
+      await expect(sweep.sweep()).resolves.toEqual({ taken: 1, queued: 1 });
+
+      // The same job as the relay would add.
+      expect((await emailJob(orderId))?.opts).toMatchObject({
+        attempts: MAX_ATTEMPTS,
+        backoff: { type: 'exponential' },
+      });
+      await another(true);
+      await waitForStatus(orderId, 'sent');
+      expect(mailer.sent).toHaveLength(1);
+    });
+
+    it('leaves an email alone until it has been idle long enough, and a sent one for ever', async () => {
+      const young = await placeOrphan(SWEEP_AFTER_SECONDS - 30);
+      const sent = await placeAndPay({ coupon: false });
+      await worker.get(NotificationsService).sendOrderConfirmation(sent);
+      await age(sent, SWEEP_AFTER_SECONDS * 2);
+
+      await expect(sweep.sweep()).resolves.toEqual({ taken: 0, queued: 0 });
+
+      expect(await emailJobs()).toBe(0);
+      expect(await notification(young)).toMatchObject({ status: 'pending', attempts: 0 });
+      expect(mailer.calls).toBe(1);
+    });
+
+    it('queues nothing for an email whose job is still waiting, and looks again one idle period later', async () => {
+      const orderId = await placeAndPay();
+      await worker.get(OutboxRelayService).tick();
+      await age(orderId, SWEEP_AFTER_SECONDS + 1);
+      const before = await dbNow();
+
+      await expect(sweep.sweep()).resolves.toEqual({ taken: 1, queued: 0 });
+
+      expect(await emailJobs()).toBe(1);
+      expect(await (await emailJob(orderId))?.getState()).toBe('waiting');
+      const after = await notification(orderId);
+      expect(after).toMatchObject({ status: 'pending', attempts: 0 });
+      // Taking it noted the moment, so the next sweep does not pick it again.
+      expect(after.lastActivityAt.getTime()).toBeGreaterThanOrEqual(before.getTime());
+      await expect(sweep.sweep()).resolves.toEqual({ taken: 0, queued: 0 });
+    });
+
+    it('leaves an email that is still claimed by a sending worker', async () => {
+      const orderId = await placeOrphan();
+      await db.emailNotification.updateMany({
+        where: { orderId },
+        data: { claimedUntil: await dbNow(30_000) },
+      });
+
+      await expect(sweep.sweep()).resolves.toEqual({ taken: 0, queued: 0 });
+    });
+
+    it('gives up on an email older than the give-up age: it stays failed for a human', async () => {
+      const orderId = await placeFailed();
+      mailer.recover();
+      await age(orderId, SWEEP_AFTER_SECONDS + 1, GIVE_UP_AFTER_SECONDS + 1);
+
+      await expect(sweep.sweep()).resolves.toEqual({ taken: 0, queued: 0 });
+
+      expect(await notification(orderId)).toMatchObject({
+        status: 'failed',
+        attempts: MAX_ATTEMPTS,
+      });
+      expect(mailer.sent).toHaveLength(0);
+      // A minute younger and it is still retried.
+      await age(orderId, SWEEP_AFTER_SECONDS + 1, GIVE_UP_AFTER_SECONDS - 60);
+      await expect(sweep.sweep()).resolves.toEqual({ taken: 1, queued: 1 });
+      await waitForStatus(orderId, 'sent');
+    });
+
+    it('sends one email when two sweeps go for the same notification at the same moment', async () => {
+      const orderId = await placeFailed();
+      mailer.recover();
+      await age(orderId, SWEEP_AFTER_SECONDS + 1);
+      const second = await another(false);
+
+      // The row is held until both sweeps are waiting for it: both have found
+      // the email idle, and they are let go against each other.
+      const lockEmail = Prisma.sql`SELECT 1 FROM "EmailNotification" WHERE "orderId" = ${orderId} FOR UPDATE`;
+      const results = await releaseTogether(lockEmail, 2, () =>
+        Promise.all([sweep.sweep(), second.get(EmailSweep).sweep()]),
+      );
+
+      expect(results.map(({ taken }) => taken).sort()).toEqual([0, 1]);
+      expect(results[0].queued + results[1].queued).toBe(1);
+      await waitForStatus(orderId, 'sent');
+      expect(mailer.sent).toHaveLength(1);
+      expect((await notification(orderId)).attempts).toBe(MAX_ATTEMPTS + 1);
+    });
+
+    it('takes the longest idle emails first, up to its batch size', async () => {
+      const recent = await placeOrphan(SWEEP_AFTER_SECONDS + 10);
+      const oldest = await placeOrphan(SWEEP_AFTER_SECONDS + 600, false);
+      const older = await placeOrphan(SWEEP_AFTER_SECONDS + 300, false);
+
+      await expect(sweep.sweep(2)).resolves.toEqual({ taken: 2, queued: 2 });
+
+      expect(await emailJob(oldest)).toBeDefined();
+      expect(await emailJob(older)).toBeDefined();
+      expect(await emailJob(recent)).toBeUndefined();
+    });
+
+    it('carries on and reports it when one email cannot be queued', async () => {
+      const broken = await placeOrphan(SWEEP_AFTER_SECONDS + 600);
+      const healthy = await placeOrphan(SWEEP_AFTER_SECONDS + 10, false);
+      const retry = worker.get(EmailRetryService);
+      const realRetry = retry.retryFailed.bind(retry);
+      jest
+        .spyOn(retry, 'retryFailed')
+        .mockImplementation(async (orderId) =>
+          orderId === broken ? Promise.reject(new Error('job is corrupt')) : realRetry(orderId),
+        );
+      const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      await expect(sweep.sweep()).resolves.toEqual({ taken: 2, queued: 1 });
+
+      expect(await emailJob(healthy)).toBeDefined();
+      expect(
+        logged.mock.calls.some(([message]) => String(message).includes(`order ${broken}`)),
+      ).toBe(true);
+    });
+
+    it('stops a batch when Redis does not answer, instead of waiting out the timeout for every email', async () => {
+      await placeOrphan();
+      await placeOrphan(undefined, false);
+      const retryFailed = jest
+        .spyOn(worker.get(EmailRetryService), 'retryFailed')
+        .mockRejectedValue(new TimeoutError(3_000));
+      jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      await expect(sweep.sweep()).resolves.toEqual({ taken: 2, queued: 0 });
+
+      expect(retryFailed).toHaveBeenCalledTimes(1);
+    });
+
+    it('drains a backlog batch after batch', async () => {
+      for (let index = 0; index < 3; index++) await placeOrphan(undefined, index === 0);
+
+      await sweep.drain(2);
+
+      expect(await emailJobs()).toBe(3);
+    });
+
+    it('stops between batches on shutdown instead of draining the whole backlog', async () => {
+      for (let index = 0; index < 5; index++) await placeOrphan(undefined, index === 0);
+      const stopping = await createWorker();
+      const stoppingSweep = stopping.get(EmailSweep);
+      const retry = stopping.get(EmailRetryService);
+      const realRetry = retry.retryFailed.bind(retry);
+      let firstBatchStarted!: () => void;
+      const batchRunning = new Promise<void>((resolve) => (firstBatchStarted = resolve));
+      let letBatchFinish!: () => void;
+      const gate = new Promise<void>((resolve) => (letBatchFinish = resolve));
+      jest.spyOn(retry, 'retryFailed').mockImplementation(async (orderId) => {
+        firstBatchStarted();
+        await gate;
+        return realRetry(orderId);
+      });
+      const draining = stoppingSweep.drain(2);
+      await batchRunning;
+      // The batch is held until the sweep has been told to stop. The hook then
+      // waits for this hand-started drain as the loop does for its own run.
+      const realDestroy = stoppingSweep.onModuleDestroy.bind(stoppingSweep);
+      jest.spyOn(stoppingSweep, 'onModuleDestroy').mockImplementation(async () => {
+        await realDestroy();
+        letBatchFinish();
+        await draining;
+      });
+
+      await stopping.close();
+
+      // The batch of 2 in flight was finished; 3 emails wait for the next worker.
+      expect(await emailJobs()).toBe(2);
+    });
+
+    it('sweeps by itself: an email whose event and job were lost is sent with no further call', async () => {
+      const orderId = await placeOrphan();
+      const started = await createTestWorker({
+        start: true,
+        customize: (builder) =>
+          builder
+            .overrideProvider(MAILER)
+            .useValue(mailer)
+            .overrideProvider(ENV)
+            .useValue({ ...loadEnv(), EMAIL_SWEEP_SECONDS: 1 }),
+      });
+      others.push(started);
+
+      await waitForStatus(orderId, 'sent');
+
+      expect(mailer.sent).toHaveLength(1);
     });
   });
 });

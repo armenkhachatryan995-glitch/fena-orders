@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createQueryClient } from '../api/hooks';
 import type { SystemOverview } from '../api/types';
+import { formatTime } from '../lib/dates';
 import { errorResponse, jsonResponse, stubFetch } from '../test/fetch';
 import { SystemPage } from './SystemPage';
 
@@ -61,6 +62,7 @@ const overview: SystemOverview = {
       attempts: 5,
       lastError: 'Simulated email outage',
       sentAt: null,
+      lastActivityAt: '2026-12-04T10:00:31.000Z',
       recipient: 'alice@example.test',
     },
   ],
@@ -97,7 +99,9 @@ describe('SystemPage', () => {
     expect(within(queue).getByText('Simulated email outage')).toBeInTheDocument();
     expect(screen.getByText('Dead letter')).toBeInTheDocument();
     expect(screen.getByText('Unknown event type')).toBeInTheDocument();
-    expect(screen.getByText('alice@example.test')).toBeInTheDocument();
+    const emailRow = screen.getByText('alice@example.test').closest('tr') as HTMLElement;
+    expect(screen.getByRole('columnheader', { name: 'Last activity' })).toBeInTheDocument();
+    expect(within(emailRow).getByText(formatTime('2026-12-04T10:00:31.000Z'))).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Mailpit/ })).toHaveAttribute(
       'href',
       'http://localhost:8025',

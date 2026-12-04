@@ -20,10 +20,13 @@ const REDIS_TIMEOUT_MS = 3_000;
 export type EmailRetryOutcome = 'queued' | 'already_queued' | 'not_found';
 
 /**
- * Manual retry of a confirmation email that nothing will send by itself any
- * more. Lives in its own module, without the processor, because it is called
- * from the API's system tools: the one place where the API process talks to
- * Redis.
+ * Puts a confirmation email whose job has given up or is lost back in the
+ * queue. Two callers: the email sweep of the worker, which does it by itself
+ * for emails that have been idle for a while, and the manual Retry of the
+ * API's system tools, for someone who does not want to wait or for an email
+ * the sweep has given up on. Lives in its own module, without the processor,
+ * because of that second caller: the one place where the API process talks
+ * to Redis.
  */
 @Injectable()
 export class EmailRetryService {
@@ -44,7 +47,7 @@ export class EmailRetryService {
    * the `failed` ones, because a notification can be left `pending` with a
    * dead job: when the last attempt could not record its failure (the
    * database was away), or when the job is gone from Redis. Asking for
-   * `failed` would lock those out of the only tool that can recover them.
+   * `failed` would lock those out of the retry that can recover them.
    * So the notification says whether there is anything to send, and the job
    * in Redis says whether someone is on it already.
    *

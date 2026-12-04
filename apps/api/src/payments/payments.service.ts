@@ -127,7 +127,15 @@ export class PaymentsService {
     // Only rows are written here. The worker sends the email after the relay
     // has delivered the event, so a mail outage cannot fail a payment.
     await tx.emailNotification.create({
-      data: { orderId, type: ORDER_CONFIRMATION_EMAIL },
+      // Dated with the database's `now()` of this transaction, not by Prisma's
+      // default (the clock of this instance): the email sweep compares both
+      // with the database clock.
+      data: {
+        orderId,
+        type: ORDER_CONFIRMATION_EMAIL,
+        createdAt: paid.paidAt,
+        lastActivityAt: paid.paidAt,
+      },
       select: { id: true },
     });
     await this.outbox.add(tx, 'order.paid', { orderId });

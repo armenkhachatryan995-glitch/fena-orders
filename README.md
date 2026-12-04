@@ -91,6 +91,7 @@ Cancelled, the stock and the coupon are free again. Back to 10 minutes: `docker 
 2. Pay an order. The payment succeeds at once. Under "Confirmation emails" the attempts go up
    (5 attempts, backoff 2, 4, 8, 16 seconds), then the email is Failed.
 3. Switch the failure off and click "Retry" in that row. The email arrives in Mailpit.
+   Without the click the email sweep would queue it again by itself, about 5 minutes after the last attempt.
 
 **4. The worker is down, nothing is lost**
 

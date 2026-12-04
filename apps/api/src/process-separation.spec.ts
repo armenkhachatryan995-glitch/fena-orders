@@ -61,6 +61,7 @@ const WORKER_ONLY_PROVIDERS: string[] = [
   'ExpirySweep',
   'NotificationsService',
   'EmailProcessor',
+  'EmailSweep',
   'RefundProcessingService',
   'RefundProcessor',
   'RefundSweep',

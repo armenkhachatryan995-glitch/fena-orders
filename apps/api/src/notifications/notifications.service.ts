@@ -214,14 +214,16 @@ export class NotificationsService {
    * Takes the notification for one send attempt; null when it cannot be taken.
    * Returns the attempt number it set, which fences the result (see above).
    * `<> 'sent'` rather than `= 'pending'`: a `failed` notification may be sent
-   * too, which is what a manual retry does. Time is the database's (ONE CLOCK,
-   * see orders/payment-deadline.ts), so workers with different clocks agree
-   * on when a claim ends.
+   * too, which is what a retry does. Time is the database's (ONE CLOCK, see
+   * orders/payment-deadline.ts), so workers with different clocks agree on
+   * when a claim ends. `lastActivityAt` tells the email sweep that this email
+   * is being worked on: it only takes emails nobody has touched for a while.
    */
   private async claim(orderId: string): Promise<Claim | null> {
     const rows = await this.prisma.$queryRaw<Claim[]>`
       UPDATE "EmailNotification"
       SET "attempts" = "attempts" + 1,
+          "lastActivityAt" = now(),
           "claimedUntil" = now() + ${SEND_LEASE_MS}::int * interval '1 millisecond'
       WHERE "orderId" = ${orderId} AND "type" = ${ORDER_CONFIRMATION_EMAIL}
         AND "status" <> 'sent'

@@ -183,21 +183,32 @@ model Refund {
 /// At most one per order and type: the unique constraint is what makes a
 /// second job for the same email harmless.
 model EmailNotification {
-  id           String      @id @default(uuid())
-  orderId      String
-  order        Order       @relation(fields: [orderId], references: [id])
-  type         String
-  status       EmailStatus @default(pending)
+  id             String      @id @default(uuid())
+  orderId        String
+  order          Order       @relation(fields: [orderId], references: [id])
+  type           String
+  status         EmailStatus @default(pending)
   /// Send attempts really made, over all jobs and manual retries.
-  attempts     Int         @default(0)
-  lastError    String?
-  sentAt       DateTime?   @db.Timestamptz(3)
+  attempts       Int         @default(0)
+  lastError      String?
+  sentAt         DateTime?   @db.Timestamptz(3)
   /// Set while a worker is sending: until this moment (database clock) no
   /// other worker may send the same email. Cleared when the attempt ends; if
   /// the worker dies it simply runs out. See NotificationsService.
-  claimedUntil DateTime?   @db.Timestamptz(3)
+  claimedUntil   DateTime?   @db.Timestamptz(3)
+  /// The two columns below are for the email sweep (see EmailSweep), which
+  /// compares them with the database's `now()`. Never rely on their default
+  /// in code: Prisma fills `@default(now())` in with the clock of the
+  /// instance that runs the query, not the database's (ONE CLOCK). The payment
+  /// sets both from the database clock; the default is there for the migration.
+  createdAt      DateTime    @default(now()) @db.Timestamptz(3)
+  /// The last time something was done about this email: it was created, a
+  /// send attempt began, or the sweep queued it again.
+  lastActivityAt DateTime    @default(now()) @db.Timestamptz(3)
 
   @@unique([orderId, type])
+  /// For the email sweep: unsent emails, longest idle first.
+  @@index([status, lastActivityAt])
 }
 
 /// Written in the same transaction as the state change it announces;
