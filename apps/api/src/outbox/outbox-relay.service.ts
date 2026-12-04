@@ -9,6 +9,7 @@ import {
 import { Prisma } from '@prisma/client';
 import type { Queue } from 'bullmq';
 import { PollingLoop } from '../common/polling-loop';
+import { TimeoutError, withTimeout } from '../common/with-timeout';
 import { ENV, type Env } from '../config/config.module';
 import { databaseNow } from '../orders/payment-deadline';
 import { PrismaService } from '../prisma/prisma.service';
@@ -41,8 +42,6 @@ const LAST_ERROR_MAX_LENGTH = 500;
  */
 type PublishResult =
   { status: 'published' } | { status: 'unroutable' | 'failed' | 'timed_out'; error: string };
-
-class PublishTimeoutError extends Error {}
 
 /**
  * Moves outbox rows to the queues. Runs in the worker process only.
@@ -192,13 +191,16 @@ export class OutboxRelayService implements OnApplicationBootstrap, OnModuleDestr
       return { status: 'unroutable', error };
     }
     try {
+      // An add abandoned by the timeout may still happen when Redis returns.
+      // That is harmless: the row stays unpublished and its second add has
+      // the same job id.
       await withTimeout(
         this.queues[route.queue].add(route.name, route.data, route.options),
         budgetMs,
       );
       return { status: 'published' };
     } catch (error) {
-      if (error instanceof PublishTimeoutError) {
+      if (error instanceof TimeoutError) {
         const message = `Redis did not take the job within the ${this.publishTimeoutMs} ms of its batch`;
         this.logger.error(
           `Outbox event ${row.id}: ${message}; ` +
@@ -210,20 +212,6 @@ export class OutboxRelayService implements OnApplicationBootstrap, OnModuleDestr
       return { status: 'failed', error: error instanceof Error ? error.message : String(error) };
     }
   }
-}
-
-/**
- * Settles like `work`, or rejects with `PublishTimeoutError` after
- * `milliseconds` (at once when none are left). An abandoned `add` is not
- * cancelled: ioredis may still send it when Redis returns. That is harmless,
- * because the row stays unpublished and its second add has the same job id.
- */
-function withTimeout<T>(work: Promise<T>, milliseconds: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new PublishTimeoutError()), Math.max(0, milliseconds));
-  });
-  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
 
 function asStack(error: unknown): string {

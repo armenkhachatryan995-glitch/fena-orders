@@ -5,7 +5,10 @@
  */
 export const TEST_ENV = {
   SMTP_HOST: 'localhost',
-  SMTP_PORT: '1025',
+  // Nothing listens on port 1. Tests that send email put a fake mailer in
+  // place; a test that forgets to cannot reach a real mail server (the
+  // compose Mailpit on 1025), its send just fails.
+  SMTP_PORT: '1',
   MAIL_FROM: 'orders@example.test',
   ORDER_EXPIRY_SECONDS: '600',
   EXPIRY_SWEEP_SECONDS: '60',

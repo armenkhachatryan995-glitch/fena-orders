@@ -175,15 +175,24 @@ model Refund {
   completedAt DateTime?    @db.Timestamptz(3)
 }
 
+/// One email owed to the customer of an order. Created `pending` in the
+/// transaction that makes it due (the payment); the worker sends it.
+/// At most one per order and type: the unique constraint is what makes a
+/// second job for the same email harmless.
 model EmailNotification {
-  id        String      @id @default(uuid())
-  orderId   String
-  order     Order       @relation(fields: [orderId], references: [id])
-  type      String
-  status    EmailStatus @default(pending)
-  attempts  Int         @default(0)
-  lastError String?
-  sentAt    DateTime?   @db.Timestamptz(3)
+  id           String      @id @default(uuid())
+  orderId      String
+  order        Order       @relation(fields: [orderId], references: [id])
+  type         String
+  status       EmailStatus @default(pending)
+  /// Send attempts really made, over all jobs and manual retries.
+  attempts     Int         @default(0)
+  lastError    String?
+  sentAt       DateTime?   @db.Timestamptz(3)
+  /// Set while a worker is sending: until this moment (database clock) no
+  /// other worker may send the same email. Cleared when the attempt ends; if
+  /// the worker dies it simply runs out. See NotificationsService.
+  claimedUntil DateTime?   @db.Timestamptz(3)
 
   @@unique([orderId, type])
 }

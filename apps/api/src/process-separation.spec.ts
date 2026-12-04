@@ -58,6 +58,10 @@ const WORKER_ONLY_PROVIDERS: string[] = [
   'ExpiryService',
   'ExpiryProcessor',
   'ExpirySweep',
+  'NotificationsService',
+  'EmailProcessor',
+  // The mailer: the API never sends email.
+  'Symbol(MAILER)',
 ];
 
 describe('process separation', () => {

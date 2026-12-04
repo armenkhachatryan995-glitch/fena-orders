@@ -1,0 +1,503 @@
+import type { INestApplication } from '@nestjs/common';
+import { Test, type TestingModule } from '@nestjs/testing';
+import { DelayedError, type Job } from 'bullmq';
+import request from 'supertest';
+import { ConfigModule } from '../src/config/config.module';
+import { EmailRetryModule } from '../src/notifications/email-retry.module';
+import { EmailRetryService } from '../src/notifications/email-retry.service';
+import { EmailProcessor } from '../src/notifications/email.processor';
+import { MAILER, type MailMessage } from '../src/notifications/mailer';
+import {
+  EMAIL_FAILURE_MODE_SETTING,
+  NotificationsService,
+  SEND_LEASE_MS,
+} from '../src/notifications/notifications.service';
+import { PrismaModule } from '../src/prisma/prisma.module';
+import { QUEUE } from '../src/queues/queue-names';
+import { createTestApp } from './helpers/app';
+import { closeDb, db, dbNow, resetDb } from './helpers/db';
+import { FakeMailer } from './helpers/mailer';
+import { closeQueues, resetQueues, testQueues, waitFor } from './helpers/queues';
+import { createTestWorker } from './helpers/worker';
+
+/** EMAIL_MAX_ATTEMPTS of the test environment (test/helpers/test-env.ts). */
+const MAX_ATTEMPTS = 3;
+
+describe('order confirmation email', () => {
+  let app: INestApplication;
+  let mailer: FakeMailer;
+  let keyCounter = 0;
+
+  beforeAll(async () => {
+    app = await createTestApp();
+  });
+
+  beforeEach(async () => {
+    await resetDb();
+    await resetQueues();
+    mailer = new FakeMailer();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  afterAll(async () => {
+    await app.close();
+    await closeQueues();
+    await closeDb();
+  });
+
+  const newKey = () => `email-test-key-${++keyCounter}`;
+  /** A paid order of Alice: 2 oak tables with her furniture coupon. */
+  const placeAndPay = async (): Promise<string> => {
+    const placed = await request(app.getHttpServer())
+      .post('/orders')
+      .set('Idempotency-Key', newKey())
+      .send({
+        email: 'alice@example.test',
+        items: [{ productId: 'prod_oak_table', quantity: 2 }],
+        couponCode: 'SOFA20',
+      });
+    expect(placed.status).toBe(201);
+    const paid = await request(app.getHttpServer())
+      .post(`/orders/${placed.body.id}/payments`)
+      .set('Idempotency-Key', newKey())
+      .send({ outcome: 'succeed' });
+    expect(paid.status).toBe(201);
+    return placed.body.id as string;
+  };
+  const notification = (orderId: string) =>
+    db.emailNotification.findFirstOrThrow({ where: { orderId, type: 'order_confirmation' } });
+  const order = (id: string) => db.order.findUniqueOrThrow({ where: { id } });
+  const emailJob = (orderId: string) => testQueues()[QUEUE.email].getJob(`email-${orderId}`);
+  const setFailureMode = (value: 'on' | 'off') =>
+    db.systemSetting.upsert({
+      where: { key: EMAIL_FAILURE_MODE_SETTING },
+      create: { key: EMAIL_FAILURE_MODE_SETTING, value },
+      update: { value },
+    });
+  /** The worker with the fake mailer in place of SMTP. */
+  const createWorker = (start = false, fake: FakeMailer = mailer) =>
+    createTestWorker({
+      start,
+      customize: (builder) => builder.overrideProvider(MAILER).useValue(fake),
+    });
+  const waitForStatus = (orderId: string, status: string) =>
+    waitFor(
+      async () => ((await notification(orderId)).status === status ? true : undefined),
+      10_000,
+      `the email of order ${orderId} to become ${status}`,
+    );
+
+  /** The worker is built but not started: each test calls the service by hand. */
+  describe('sending', () => {
+    let worker: TestingModule;
+    let notifications: NotificationsService;
+
+    beforeEach(async () => {
+      worker = await createWorker();
+      notifications = worker.get(NotificationsService);
+    });
+
+    afterEach(async () => {
+      await worker.close();
+    });
+
+    it('is recorded as pending by the payment itself, before anything is sent', async () => {
+      const orderId = await placeAndPay();
+
+      expect(await notification(orderId)).toMatchObject({
+        status: 'pending',
+        attempts: 0,
+        lastError: null,
+        sentAt: null,
+      });
+      expect(mailer.calls).toBe(0);
+    });
+
+    it('sends the confirmation to the customer and marks it sent on the database clock', async () => {
+      const orderId = await placeAndPay();
+      const before = await dbNow();
+
+      await expect(notifications.sendOrderConfirmation(orderId)).resolves.toEqual({
+        outcome: 'sent',
+      });
+
+      expect(mailer.sent).toHaveLength(1);
+      const message = mailer.sent[0] as MailMessage;
+      const reference = orderId.slice(0, 8).toUpperCase();
+      expect(message.to).toBe('alice@example.test');
+      expect(message.subject).toContain(reference);
+      expect(message.text).toContain(orderId);
+      expect(message.text).toContain('2 x ');
+      expect(message.html).toContain('SOFA20');
+      const sent = await notification(orderId);
+      expect(sent).toMatchObject({ status: 'sent', attempts: 1, lastError: null });
+      // The same notification always carries the same key: what a real
+      // provider would deduplicate on.
+      expect(message.idempotencyKey).toBe(sent.id);
+      expect(sent.sentAt?.getTime()).toBeGreaterThanOrEqual(before.getTime());
+      expect(sent.sentAt?.getTime()).toBeLessThanOrEqual((await dbNow()).getTime());
+    });
+
+    it('does not send again once the notification is sent', async () => {
+      const orderId = await placeAndPay();
+      await notifications.sendOrderConfirmation(orderId);
+
+      await expect(notifications.sendOrderConfirmation(orderId)).resolves.toEqual({
+        outcome: 'already_sent',
+      });
+
+      expect(mailer.calls).toBe(1);
+      expect((await notification(orderId)).attempts).toBe(1);
+    });
+
+    it('records a failed attempt, leaves the order paid and succeeds on the next try', async () => {
+      const orderId = await placeAndPay();
+      mailer.failTimes(1, 'SMTP connection refused');
+
+      await expect(notifications.sendOrderConfirmation(orderId)).rejects.toThrow(
+        'SMTP connection refused',
+      );
+
+      expect(await notification(orderId)).toMatchObject({
+        status: 'pending',
+        attempts: 1,
+        lastError: 'SMTP connection refused',
+        sentAt: null,
+      });
+      expect(await order(orderId)).toMatchObject({ paymentStatus: 'paid', status: 'confirmed' });
+
+      // The failed attempt gave its claim back: the retry need not wait.
+      await expect(notifications.sendOrderConfirmation(orderId)).resolves.toEqual({
+        outcome: 'sent',
+      });
+      expect(await notification(orderId)).toMatchObject({
+        status: 'sent',
+        attempts: 2,
+        lastError: null,
+      });
+    });
+
+    it('fails on purpose while the email failure switch is on', async () => {
+      const orderId = await placeAndPay();
+      await setFailureMode('on');
+
+      await expect(notifications.sendOrderConfirmation(orderId)).rejects.toThrow(
+        'Simulated email outage',
+      );
+
+      expect(mailer.calls).toBe(0);
+      expect(await notification(orderId)).toMatchObject({
+        status: 'pending',
+        attempts: 1,
+        lastError: 'Simulated email outage',
+      });
+
+      await setFailureMode('off');
+      await expect(notifications.sendOrderConfirmation(orderId)).resolves.toEqual({
+        outcome: 'sent',
+      });
+    });
+
+    it('lets one of two workers send when both get the job at the same moment', async () => {
+      const orderId = await placeAndPay();
+      const secondWorker = await createWorker();
+      try {
+        // The first worker is held inside the mailer, so the second one is
+        // certain to arrive while the send is in flight.
+        const held = mailer.holdNextSend();
+        const first = notifications.sendOrderConfirmation(orderId);
+        await held.entered;
+
+        const second = await secondWorker.get(NotificationsService).sendOrderConfirmation(orderId);
+
+        // Told to look again when the first worker's claim runs out.
+        expect(second).toEqual({ outcome: 'busy', retryInMs: expect.any(Number) });
+        const { retryInMs } = second as { retryInMs: number };
+        expect(retryInMs).toBeGreaterThan(SEND_LEASE_MS - 10_000);
+        expect(retryInMs).toBeLessThanOrEqual(SEND_LEASE_MS);
+
+        held.release();
+        await expect(first).resolves.toEqual({ outcome: 'sent' });
+        await expect(
+          secondWorker.get(NotificationsService).sendOrderConfirmation(orderId),
+        ).resolves.toEqual({ outcome: 'already_sent' });
+      } finally {
+        await secondWorker.close();
+      }
+      expect(mailer.calls).toBe(1);
+      expect(await notification(orderId)).toMatchObject({ status: 'sent', attempts: 1 });
+    });
+
+    it('sends after the claim of a worker that died mid-send has run out', async () => {
+      const orderId = await placeAndPay();
+      // What a crash between claim and result leaves behind.
+      await db.emailNotification.updateMany({
+        where: { orderId },
+        data: { attempts: 1, claimedUntil: await dbNow(-1_000) },
+      });
+
+      await expect(notifications.sendOrderConfirmation(orderId)).resolves.toEqual({
+        outcome: 'sent',
+      });
+
+      expect(await notification(orderId)).toMatchObject({
+        status: 'sent',
+        attempts: 2,
+        claimedUntil: null,
+      });
+    });
+
+    it('reports an order that has no notification', async () => {
+      await expect(
+        notifications.sendOrderConfirmation('00000000-0000-4000-8000-000000000000'),
+      ).resolves.toEqual({ outcome: 'not_found' });
+      expect(mailer.calls).toBe(0);
+    });
+
+    describe('email job', () => {
+      const job = (orderId: string, attemptsMade: number, extra: object = {}) =>
+        ({
+          id: `email-${orderId}`,
+          data: { orderId },
+          attemptsMade,
+          opts: { attempts: MAX_ATTEMPTS },
+          ...extra,
+        }) as unknown as Job<{ orderId: string }>;
+
+      it('goes back to sleep without using an attempt while another worker is sending', async () => {
+        const orderId = await placeAndPay();
+        await db.emailNotification.updateMany({
+          where: { orderId },
+          data: { attempts: 1, claimedUntil: await dbNow(30_000) },
+        });
+        const moveToDelayed = jest.fn().mockResolvedValue(undefined);
+
+        await expect(
+          worker.get(EmailProcessor).process(job(orderId, 0, { moveToDelayed }), 'lock-token'),
+        ).rejects.toBeInstanceOf(DelayedError);
+
+        const [wakeAt, token] = moveToDelayed.mock.calls[0] as [number, string];
+        expect(token).toBe('lock-token');
+        expect(wakeAt - Date.now()).toBeGreaterThan(20_000);
+        expect(wakeAt - Date.now()).toBeLessThanOrEqual(31_000);
+        expect(mailer.calls).toBe(0);
+        expect((await notification(orderId)).attempts).toBe(1);
+      });
+
+      it('keeps the notification pending while the job has attempts left', async () => {
+        const orderId = await placeAndPay();
+        mailer.failAlways();
+
+        await expect(
+          worker.get(EmailProcessor).process(job(orderId, MAX_ATTEMPTS - 2)),
+        ).rejects.toThrow('SMTP connection refused');
+
+        expect((await notification(orderId)).status).toBe('pending');
+      });
+
+      it('marks the notification failed when the last attempt of the job fails', async () => {
+        const orderId = await placeAndPay();
+        mailer.failAlways('SMTP said 451');
+
+        await expect(
+          worker.get(EmailProcessor).process(job(orderId, MAX_ATTEMPTS - 1)),
+        ).rejects.toThrow('SMTP said 451');
+
+        expect(await notification(orderId)).toMatchObject({
+          status: 'failed',
+          lastError: 'SMTP said 451',
+          claimedUntil: null,
+        });
+      });
+    });
+  });
+
+  /** The whole path: payment -> outbox -> relay -> email queue -> processor. */
+  describe('started worker', () => {
+    let worker: TestingModule;
+
+    beforeEach(async () => {
+      worker = await createWorker(true);
+    });
+
+    afterEach(async () => {
+      await worker.close();
+    });
+
+    const waitForJobState = (orderId: string, state: string, jobId = `email-${orderId}`) =>
+      waitFor(
+        async () => {
+          const job = await testQueues()[QUEUE.email].getJob(jobId);
+          return (await job?.getState()) === state ? job : undefined;
+        },
+        10_000,
+        `job ${jobId} to be ${state}`,
+      );
+
+    it('sends one confirmation for a paid order', async () => {
+      const orderId = await placeAndPay();
+
+      await waitForStatus(orderId, 'sent');
+
+      expect(mailer.sent.map(({ to }) => to)).toEqual(['alice@example.test']);
+      expect(await notification(orderId)).toMatchObject({ attempts: 1, lastError: null });
+      expect((await notification(orderId)).sentAt).toBeInstanceOf(Date);
+      const job = await waitForJobState(orderId, 'completed');
+      expect(job.returnvalue).toBe('sent');
+    });
+
+    it('retries until the mail server is back and leaves the order paid throughout', async () => {
+      const statusesSeenWhileSending: string[] = [];
+      mailer.beforeSend = async (_message, call) => {
+        const { paymentStatus } = await db.order.findFirstOrThrow();
+        statusesSeenWhileSending.push(paymentStatus);
+        if (call <= 2) throw new Error('SMTP connection refused');
+      };
+      const orderId = await placeAndPay();
+
+      await waitForStatus(orderId, 'sent');
+
+      expect(await notification(orderId)).toMatchObject({ attempts: 3, lastError: null });
+      expect(mailer.sent).toHaveLength(1);
+      expect(statusesSeenWhileSending).toEqual(['paid', 'paid', 'paid']);
+      expect(await order(orderId)).toMatchObject({ paymentStatus: 'paid', status: 'confirmed' });
+    });
+
+    it('gives up after the last attempt: failed with the error, job in the failed list, order still paid', async () => {
+      mailer.failAlways('SMTP connection refused');
+      const orderId = await placeAndPay();
+
+      await waitForStatus(orderId, 'failed');
+
+      expect(await notification(orderId)).toMatchObject({
+        attempts: MAX_ATTEMPTS,
+        lastError: 'SMTP connection refused',
+        sentAt: null,
+      });
+      expect(mailer.calls).toBe(MAX_ATTEMPTS);
+      const job = await waitForJobState(orderId, 'failed');
+      expect(job.attemptsMade).toBe(MAX_ATTEMPTS);
+      expect(job.failedReason).toBe('SMTP connection refused');
+      expect(await order(orderId)).toMatchObject({ paymentStatus: 'paid', status: 'confirmed' });
+    });
+
+    it('does not send again when the job is delivered a second time', async () => {
+      const orderId = await placeAndPay();
+      await waitForStatus(orderId, 'sent');
+
+      // The event is published again after the first job was trimmed from
+      // Redis: BullMQ no longer knows the job id, so a second job runs. Only
+      // the database can tell that the email went out already.
+      const duplicateId = `email-${orderId}-again`;
+      await testQueues()[QUEUE.email].add(
+        'send-order-confirmation',
+        { orderId },
+        { jobId: duplicateId },
+      );
+
+      const duplicate = await waitForJobState(orderId, 'completed', duplicateId);
+      expect(duplicate.returnvalue).toBe('already_sent');
+      expect(mailer.calls).toBe(1);
+      expect((await notification(orderId)).attempts).toBe(1);
+    });
+
+    describe('retryFailed', () => {
+      let tools: TestingModule;
+      let retry: EmailRetryService;
+
+      beforeEach(async () => {
+        // The retry service as the API's system module will hold it: with the
+        // queues, without any processor.
+        tools = await Test.createTestingModule({
+          imports: [ConfigModule, PrismaModule, EmailRetryModule],
+        }).compile();
+        retry = tools.get(EmailRetryService);
+      });
+
+      afterEach(async () => {
+        await tools.close();
+      });
+
+      const failEmail = async (): Promise<string> => {
+        mailer.failAlways();
+        const orderId = await placeAndPay();
+        await waitForStatus(orderId, 'failed');
+        await waitForJobState(orderId, 'failed');
+        return orderId;
+      };
+
+      it('sends a failed email once the mail server has recovered', async () => {
+        const orderId = await failEmail();
+        mailer.recover();
+
+        await expect(retry.retryFailed(orderId)).resolves.toBe(true);
+
+        await waitForStatus(orderId, 'sent');
+        expect(mailer.sent).toHaveLength(1);
+        // Attempts keep counting: three failed, one succeeded.
+        expect(await notification(orderId)).toMatchObject({
+          attempts: MAX_ATTEMPTS + 1,
+          lastError: null,
+        });
+        expect((await emailJob(orderId))?.opts.attempts).toBe(MAX_ATTEMPTS);
+      });
+
+      it('gives the retried job its full number of attempts again', async () => {
+        const orderId = await failEmail();
+        // Still down for two more sends, then back.
+        mailer.failTimes(MAX_ATTEMPTS + 2);
+
+        await expect(retry.retryFailed(orderId)).resolves.toBe(true);
+
+        await waitForStatus(orderId, 'sent');
+        expect((await notification(orderId)).attempts).toBe(MAX_ATTEMPTS + 3);
+      });
+
+      it('works when the failed job is no longer in Redis', async () => {
+        const orderId = await failEmail();
+        await (await emailJob(orderId))?.remove();
+        mailer.recover();
+
+        await expect(retry.retryFailed(orderId)).resolves.toBe(true);
+
+        await waitForStatus(orderId, 'sent');
+        expect(mailer.sent).toHaveLength(1);
+        const job = await waitForJobState(orderId, 'completed');
+        // Same job as the relay would add: its id, attempts and backoff.
+        expect(job.opts).toMatchObject({
+          attempts: MAX_ATTEMPTS,
+          backoff: { type: 'exponential' },
+        });
+      });
+
+      it('shows the email as pending as soon as the retry is accepted', async () => {
+        const orderId = await failEmail();
+        // The retried send is held, so the state in between can be looked at.
+        const held = mailer.holdNextSend();
+
+        await retry.retryFailed(orderId);
+        await held.entered;
+
+        expect((await notification(orderId)).status).toBe('pending');
+        held.release();
+        await waitForStatus(orderId, 'sent');
+      });
+
+      it('refuses when there is no failed email for the order', async () => {
+        const orderId = await placeAndPay();
+        await waitForStatus(orderId, 'sent');
+
+        await expect(retry.retryFailed(orderId)).resolves.toBe(false);
+        await expect(retry.retryFailed('00000000-0000-4000-8000-000000000000')).resolves.toBe(
+          false,
+        );
+        await expect(retry.retryFailed('not-a-uuid')).resolves.toBe(false);
+
+        expect(mailer.calls).toBe(1);
+      });
+    });
+  });
+});

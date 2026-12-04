@@ -2,6 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import { DomainError } from '../common/domain-error';
 import { replayOrRethrow } from '../common/idempotency';
+import { ORDER_CONFIRMATION_EMAIL } from '../notifications/email-types';
 import type { PaymentAttemptDto } from '../orders/dto/order-response';
 import { PAYMENT_ATTEMPT_SELECT } from '../orders/order-detail-select';
 import { OrderQueryService } from '../orders/order-query.service';
@@ -12,7 +13,6 @@ import { PrismaService } from '../prisma/prisma.service';
 import { WRITE_TRANSACTION_OPTIONS } from '../prisma/write-transaction';
 import type { PaymentRequestOutcome, PaymentResultDto } from './dto/pay.dto';
 
-export const ORDER_CONFIRMATION_EMAIL = 'order_confirmation';
 const SIMULATED_DECLINE_REASON = 'Simulated decline';
 
 /** The stored outcome each requested outcome leads to. */
