@@ -14,6 +14,8 @@ const envSchema = z.object({
   ORDER_EXPIRY_SECONDS: positiveInt,
   EXPIRY_SWEEP_SECONDS: positiveInt,
   OUTBOX_POLL_MS: positiveInt,
+  /** Longest one relay batch may wait for Redis; see OutboxRelayService. */
+  OUTBOX_PUBLISH_TIMEOUT_MS: positiveInt,
   EMAIL_MAX_ATTEMPTS: positiveInt,
   EMAIL_BACKOFF_MS: nonNegativeInt,
   REFUND_SIMULATED_DELAY_MS: nonNegativeInt,

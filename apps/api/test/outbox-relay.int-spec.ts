@@ -2,6 +2,8 @@ import { getQueueToken } from '@nestjs/bullmq';
 import type { TestingModule } from '@nestjs/testing';
 import { Prisma } from '@prisma/client';
 import type { Queue } from 'bullmq';
+import { ENV } from '../src/config/config.module';
+import { loadEnv } from '../src/config/env';
 import { OutboxRelayService } from '../src/outbox/outbox-relay.service';
 import { QUEUE } from '../src/queues/queue-names';
 import { restoreAppClock, shiftAppClock } from './helpers/clock';
@@ -218,6 +220,112 @@ describe('outbox relay', () => {
     await expect(relay.tick()).resolves.toBe(1);
     expect(await unpublished()).toBe(0);
     expect(await jobCount()).toBe(3);
+  });
+
+  describe('when Redis does not answer', () => {
+    /** Far above OUTBOX_PUBLISH_TIMEOUT_MS (1 s in tests), far below "hangs". */
+    const BOUND_MS = 5_000;
+    /** Fails instead of hanging the whole run when `work` never settles. */
+    const within = <T>(work: Promise<T>, what: string): Promise<T> => {
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${what} did not settle within ${BOUND_MS} ms`)),
+          BOUND_MS,
+        );
+      });
+      return Promise.race([work, late]).finally(() => clearTimeout(timer));
+    };
+    const never = () => new Promise<never>(() => undefined);
+
+    it('gives up on an enqueue that never returns and delivers on a later tick', async () => {
+      await addCreatedEvents(3);
+      // What ioredis does while Redis is down: the command waits in its
+      // offline queue, so `add` neither resolves nor rejects.
+      const add = jest.spyOn(expiryQueue, 'add').mockImplementation(never);
+
+      await expect(within(relay.tick(), 'the tick')).resolves.toBe(0);
+
+      // The rows behind the first one were not tried: each would have waited too.
+      expect(add).toHaveBeenCalledTimes(1);
+      expect(await unpublished()).toBe(3);
+
+      // Redis is back.
+      jest.restoreAllMocks();
+      await expect(relay.tick()).resolves.toBe(3);
+      expect(await unpublished()).toBe(0);
+      expect(await jobCount()).toBe(3);
+    });
+
+    it('still marks the rows it had already enqueued when a later one hangs', async () => {
+      const [first, second, third] = await addCreatedEvents(3);
+      const realAdd = expiryQueue.add.bind(expiryQueue);
+      const add = jest
+        .spyOn(expiryQueue, 'add')
+        .mockImplementation((name, data, opts) =>
+          opts?.jobId === `expire-${first}` ? realAdd(name, data, opts) : never(),
+        );
+
+      await expect(within(relay.tick(), 'the tick')).resolves.toBe(1);
+
+      expect(add).toHaveBeenCalledTimes(2);
+      const pending = await db.outboxEvent.findMany({
+        where: { publishedAt: null },
+        orderBy: { createdAt: 'asc' },
+      });
+      expect(pending.map(({ payload }) => (payload as { orderId: string }).orderId)).toEqual([
+        second,
+        third,
+      ]);
+      expect(await jobCount()).toBe(1);
+    });
+
+    it('returns from a tick and shuts down while Redis is really unreachable', async () => {
+      // Nothing listens on port 1: a real ioredis connection that keeps retrying.
+      const offline = await createTestWorker({
+        customize: (builder) =>
+          builder
+            .overrideProvider(ENV)
+            .useValue({ ...loadEnv(), REDIS_URL: 'redis://127.0.0.1:1' }),
+      });
+      let closed = false;
+      try {
+        await addCreatedEvents(2);
+
+        await expect(within(offline.get(OutboxRelayService).tick(), 'the tick')).resolves.toBe(0);
+        expect(await unpublished()).toBe(2);
+
+        await within(offline.close(), 'the shutdown');
+        closed = true;
+      } finally {
+        if (!closed) void offline.close();
+      }
+      // The outage is over (the usual worker reaches Redis): nothing was lost.
+      await expect(relay.tick()).resolves.toBe(2);
+    });
+
+    it('shuts the started worker down while its tick is waiting for Redis', async () => {
+      const started = await createTestWorker({ start: true });
+      let closed = false;
+      try {
+        const queue = started.get<Queue>(getQueueToken(QUEUE.orderExpiry));
+        let enqueueStarted!: () => void;
+        const enqueueing = new Promise<void>((resolve) => (enqueueStarted = resolve));
+        jest.spyOn(queue, 'add').mockImplementation(() => {
+          enqueueStarted();
+          return never();
+        });
+        await addCreatedEvents(1);
+        await enqueueing;
+
+        await within(started.close(), 'the shutdown'); // SIGTERM during the outage
+        closed = true;
+
+        expect(await unpublished()).toBe(1);
+      } finally {
+        if (!closed) void started.close();
+      }
+    });
   });
 
   it('leaves an event it cannot route unpublished without blocking the batch', async () => {

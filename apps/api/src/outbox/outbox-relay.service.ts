@@ -23,8 +23,17 @@ interface OutboxRow {
 }
 
 const BATCH_SIZE = 50;
-/** Room for a batch of enqueues; a tick that takes longer is rolled back and retried. */
-const TICK_TIMEOUT_MS = 15_000;
+/**
+ * What a tick's transaction may take on top of its wait for Redis: claiming
+ * the rows and marking them. The transaction timeout is the publish budget
+ * plus this, so the budget always runs out first and the rows that were
+ * enqueued are still marked instead of rolled back.
+ */
+const TICK_DATABASE_ROOM_MS = 10_000;
+
+type PublishResult = 'published' | 'failed' | 'timed_out';
+
+class PublishTimeoutError extends Error {}
 
 /**
  * Moves outbox rows to the queues. Runs in the worker process only.
@@ -38,6 +47,7 @@ export class OutboxRelayService implements OnApplicationBootstrap, OnModuleDestr
   private readonly logger = new Logger(OutboxRelayService.name);
   private readonly queues: Record<QueueName, Queue>;
   private readonly routeConfig: RouteConfig;
+  private readonly publishTimeoutMs: number;
   private readonly loop: PollingLoop;
 
   constructor(
@@ -56,6 +66,7 @@ export class OutboxRelayService implements OnApplicationBootstrap, OnModuleDestr
       emailMaxAttempts: env.EMAIL_MAX_ATTEMPTS,
       emailBackoffMs: env.EMAIL_BACKOFF_MS,
     };
+    this.publishTimeoutMs = env.OUTBOX_PUBLISH_TIMEOUT_MS;
     this.loop = new PollingLoop(
       () => this.drain(),
       env.OUTBOX_POLL_MS,
@@ -78,6 +89,15 @@ export class OutboxRelayService implements OnApplicationBootstrap, OnModuleDestr
    * SKIP LOCKED` gives each relay rows no other relay is holding, and never
    * makes one wait for another. A row whose enqueue fails, or that has no
    * route, stays unpublished and does not hold back the rest of the batch.
+   *
+   * Bounded in time. While Redis is down `queue.add` neither resolves nor
+   * rejects: the connection has `maxRetriesPerRequest: null` (BullMQ workers
+   * need it) and ioredis keeps the command in its offline queue. Unbounded,
+   * the tick would wait for as long as the outage lasts, and so would
+   * `PollingLoop.stop()` and with it SIGTERM. So one batch gets one budget,
+   * `OUTBOX_PUBLISH_TIMEOUT_MS`, for all its enqueues. When it runs out the
+   * rows enqueued so far are marked and the rest stay unpublished for the
+   * next tick; they are not tried, since each would only wait in turn.
    */
   async tick(batchSize = BATCH_SIZE): Promise<number> {
     return this.prisma.$transaction(
@@ -97,8 +117,13 @@ export class OutboxRelayService implements OnApplicationBootstrap, OnModuleDestr
         // which is harmless: the deadline itself is enforced in the database.
         const now = await databaseNow(tx);
         const published: string[] = [];
+        // `performance.now()`: a duration on this process, so a monotonic
+        // clock that no wall-clock correction can stretch or shrink.
+        const budgetEndsAt = performance.now() + this.publishTimeoutMs;
         for (const row of rows) {
-          if (await this.publish(row, now)) published.push(row.id);
+          const result = await this.publish(row, now, budgetEndsAt - performance.now());
+          if (result === 'published') published.push(row.id);
+          if (result === 'timed_out') break;
         }
         if (published.length > 0) {
           await tx.$executeRaw`
@@ -107,7 +132,10 @@ export class OutboxRelayService implements OnApplicationBootstrap, OnModuleDestr
         }
         return published.length;
       },
-      { ...WRITE_TRANSACTION_OPTIONS, timeout: TICK_TIMEOUT_MS },
+      {
+        ...WRITE_TRANSACTION_OPTIONS,
+        timeout: this.publishTimeoutMs + TICK_DATABASE_ROOM_MS,
+      },
     );
   }
 
@@ -116,22 +144,46 @@ export class OutboxRelayService implements OnApplicationBootstrap, OnModuleDestr
     while ((await this.tick()) === BATCH_SIZE);
   }
 
-  private async publish(row: OutboxRow, now: Date): Promise<boolean> {
+  private async publish(row: OutboxRow, now: Date, budgetMs: number): Promise<PublishResult> {
     const route = routeOutboxEvent(row, this.routeConfig, now);
     if (!route) {
       this.logger.error(
         `Outbox event ${row.id} of type "${row.type}" has no route; left unpublished`,
       );
-      return false;
+      return 'failed';
     }
     try {
-      await this.queues[route.queue].add(route.name, route.data, route.options);
-      return true;
+      await withTimeout(
+        this.queues[route.queue].add(route.name, route.data, route.options),
+        budgetMs,
+      );
+      return 'published';
     } catch (error) {
+      if (error instanceof PublishTimeoutError) {
+        this.logger.error(
+          `Redis did not take outbox event ${row.id} within ${this.publishTimeoutMs} ms; ` +
+            'this batch stops here and its unpublished rows are retried on the next tick',
+        );
+        return 'timed_out';
+      }
       this.logger.error(`Outbox event ${row.id} could not be enqueued`, asStack(error));
-      return false;
+      return 'failed';
     }
   }
+}
+
+/**
+ * Settles like `work`, or rejects with `PublishTimeoutError` after
+ * `milliseconds` (at once when none are left). An abandoned `add` is not
+ * cancelled: ioredis may still send it when Redis returns. That is harmless,
+ * because the row stays unpublished and its second add has the same job id.
+ */
+function withTimeout<T>(work: Promise<T>, milliseconds: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new PublishTimeoutError()), Math.max(0, milliseconds));
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
 
 function asStack(error: unknown): string {
