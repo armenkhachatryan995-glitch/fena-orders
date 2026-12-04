@@ -173,9 +173,14 @@ export class OutboxRelayService implements OnApplicationBootstrap, OnModuleDestr
     );
   }
 
-  /** One poll: ticks until a batch comes back short, so a backlog drains at once. */
+  /**
+   * One poll: ticks until a batch comes back short, so a backlog drains at
+   * once. Between batches it checks whether the worker is shutting down:
+   * SIGTERM then waits for the batch in flight, not for the whole backlog,
+   * and the rows left are published by the next worker.
+   */
   private async drain(): Promise<void> {
-    while ((await this.tick()) === BATCH_SIZE);
+    while (!this.loop.stopping && (await this.tick()) === BATCH_SIZE);
   }
 
   private async publish(row: OutboxRow, now: Date, budgetMs: number): Promise<PublishResult> {

@@ -10,6 +10,7 @@ import { QUEUE } from '../src/queues/queue-names';
 import { restoreAppClock, shiftAppClock } from './helpers/clock';
 import { closeDb, db, dbNow, resetDb } from './helpers/db';
 import { closeQueues, resetQueues, testQueues, waitFor } from './helpers/queues';
+import { trackTimers } from './helpers/timers';
 import { createTestWorker } from './helpers/worker';
 
 /**
@@ -145,29 +146,39 @@ describe('outbox relay', () => {
     expect(await testQueues()[QUEUE.orderExpiry].getJob(`expire-${orderId}`)).toBeDefined();
   });
 
-  it('publishes 100 rows once each when two relays tick in parallel', async () => {
+  it('gives two relays whose ticks overlap different rows: 100 rows, each published once', async () => {
     const secondWorker = await createTestWorker();
     try {
       const secondRelay = secondWorker.get(OutboxRelayService);
+      const realAdd = expiryQueue.add.bind(expiryQueue);
+      let firstHoldsItsBatch!: () => void;
+      const firstHolding = new Promise<void>((resolve) => (firstHoldsItsBatch = resolve));
+      let letFirstGo!: () => void;
+      const gate = new Promise<void>((resolve) => (letFirstGo = resolve));
       const adds = [
-        jest.spyOn(expiryQueue, 'add'),
+        jest.spyOn(expiryQueue, 'add').mockImplementation(async (name, data, opts) => {
+          firstHoldsItsBatch();
+          await gate;
+          return realAdd(name, data, opts);
+        }),
         jest.spyOn(secondWorker.get<Queue>(getQueueToken(QUEUE.orderExpiry)), 'add'),
       ];
       const orderIds = await addCreatedEvents(100);
 
-      // Batches of 50: keep ticking on both until the table is drained.
-      let published = 0;
-      for (let round = 0; round < 10 && (await unpublished()) > 0; round++) {
-        const counts = await Promise.all([relay.tick(), secondRelay.tick()]);
-        published += counts[0] + counts[1];
-      }
+      // The first relay is stopped in the middle of its tick: its transaction
+      // is open and holds the 50 oldest rows. The overlap is certain, not likely.
+      const first = relay.tick();
+      await firstHolding;
+      // SKIP LOCKED: the second relay neither waits for those rows (a plain
+      // FOR UPDATE would hang here) nor takes them; it gets the other 50.
+      await expect(secondRelay.tick()).resolves.toBe(50);
+      letFirstGo();
+      await expect(first).resolves.toBe(50);
 
-      expect(published).toBe(100);
       expect(await unpublished()).toBe(0);
-      // A row claimed by one relay is never also published by the other.
-      const addedIds = adds.flatMap((add) => add.mock.calls.map(([, , opts]) => opts?.jobId));
-      expect(addedIds).toHaveLength(100);
-      expect(new Set(addedIds)).toEqual(new Set(orderIds.map((id) => `expire-${id}`)));
+      const addedIds = adds.map((add) => add.mock.calls.map(([, , opts]) => opts?.jobId));
+      expect(addedIds[0]).toEqual(orderIds.slice(0, 50).map((id) => `expire-${id}`));
+      expect(addedIds[1]).toEqual(orderIds.slice(50).map((id) => `expire-${id}`));
       expect(await jobCount()).toBe(100);
     } finally {
       await secondWorker.close();
@@ -450,13 +461,60 @@ describe('outbox relay', () => {
       }
     });
 
-    it('stops polling after shutdown', async () => {
+    it('stops between batches on shutdown instead of draining the whole backlog', async () => {
       const started = await createTestWorker({ start: true });
-      await started.close();
+      let closed = false;
+      try {
+        const startedRelay = started.get(OutboxRelayService);
+        const queue = started.get<Queue>(getQueueToken(QUEUE.orderExpiry));
+        const realAdd = queue.add.bind(queue);
+        let firstAddStarted!: () => void;
+        const firstAdd = new Promise<void>((resolve) => (firstAddStarted = resolve));
+        let letBatchFinish!: () => void;
+        const gate = new Promise<void>((resolve) => (letBatchFinish = resolve));
+        jest.spyOn(queue, 'add').mockImplementation(async (name, data, opts) => {
+          firstAddStarted();
+          await gate;
+          return realAdd(name, data, opts);
+        });
+        // The first batch is held until the relay has been told to stop, so
+        // it is certain that the stop arrives while a backlog is left.
+        const realDestroy = startedRelay.onModuleDestroy.bind(startedRelay);
+        jest.spyOn(startedRelay, 'onModuleDestroy').mockImplementation(() => {
+          const stopped = realDestroy();
+          letBatchFinish();
+          return stopped;
+        });
+        await addCreatedEvents(120); // batches of 50
+        await firstAdd;
 
+        await started.close();
+        closed = true;
+
+        // The batch in flight was finished; the other 70 rows wait for the next worker.
+        expect(await unpublished()).toBe(70);
+      } finally {
+        if (!closed) await started.close();
+      }
+    });
+
+    it('leaves no timer behind after shutdown, so nothing polls any more', async () => {
+      const timers = trackTimers();
+      try {
+        const started = await createTestWorker({ start: true });
+        expect(timers.alive()).toBeGreaterThan(0); // at least the relay's interval
+        await started.close();
+
+        await waitFor(
+          async () => (timers.alive() === 0 ? true : undefined),
+          5_000,
+          'every timer of the stopped worker to end',
+        );
+      } finally {
+        timers.stop();
+      }
+      // And indeed: a row added now is left alone.
       await addCreatedEvents(1);
-      await new Promise((resolve) => setTimeout(resolve, 400));
-
       expect(await unpublished()).toBe(1);
     });
   });

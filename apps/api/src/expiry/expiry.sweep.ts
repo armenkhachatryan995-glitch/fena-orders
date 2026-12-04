@@ -12,6 +12,13 @@ import { ExpiryService } from './expiry.service';
 
 const BATCH_SIZE = 100;
 
+export interface SweepResult {
+  /** Overdue pending orders this sweep found, at most the batch size. */
+  selected: number;
+  /** How many of them this sweep expired itself. */
+  expired: number;
+}
+
 /**
  * Safety net for the delayed expiry job. If a job is lost (Redis wiped, an
  * outbox row deleted, retries used up), the order would stay pending forever
@@ -45,11 +52,12 @@ export class ExpirySweep implements OnApplicationBootstrap, OnModuleDestroy {
 
   /**
    * Expires one batch of overdue pending orders, longest overdue first, and
-   * returns how many this call expired. "Overdue" is judged on the database
-   * clock. Safe on several workers and next to the delayed jobs: selecting an
-   * order claims nothing, `expireOrder` decides, and it lets one caller win.
+   * reports how many it found and how many of those it expired. "Overdue" is
+   * judged on the database clock. Safe on several workers and next to the
+   * delayed jobs: selecting an order claims nothing, `expireOrder` decides,
+   * and it lets one caller win.
    */
-  async sweep(batchSize = BATCH_SIZE): Promise<number> {
+  async sweep(batchSize = BATCH_SIZE): Promise<SweepResult> {
     const overdue = await this.prisma.$queryRaw<{ id: string }[]>`
       SELECT "id" FROM "Order"
       WHERE "paymentStatus" = 'pending' AND "expiresAt" <= now()
@@ -65,12 +73,26 @@ export class ExpirySweep implements OnApplicationBootstrap, OnModuleDestroy {
         this.logger.error(`Order ${id} could not be expired`, asStack(error));
       }
     }
-    return expired;
+    return { selected: overdue.length, expired };
   }
 
-  /** One poll: sweeps until a batch is not fully expired, so a backlog drains at once. */
-  private async drain(): Promise<void> {
-    while ((await this.sweep()) === BATCH_SIZE);
+  /**
+   * One poll: sweeps batch after batch so that a backlog drains at once.
+   *
+   * It goes on while the batch was full, which means there may be more.
+   * "Full" counts the orders found, not the orders this sweeper expired:
+   * with two workers sweeping at once each expires only part of a batch, and
+   * counting those would make both stop with the backlog still there.
+   * It stops when a batch brought no progress at all (every order failed, or
+   * another sweeper took them all), because repeating that at once would only
+   * spin; the next poll tries again. And it stops between batches when the
+   * worker is shutting down: SIGTERM waits for one batch, not for the backlog.
+   */
+  async drain(batchSize = BATCH_SIZE): Promise<void> {
+    while (!this.loop.stopping) {
+      const { selected, expired } = await this.sweep(batchSize);
+      if (selected < batchSize || expired === 0) return;
+    }
   }
 }
 

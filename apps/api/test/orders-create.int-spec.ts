@@ -99,7 +99,9 @@ describe('POST /orders', () => {
 
       const expirySeconds = Number(TEST_ENV.ORDER_EXPIRY_SECONDS);
       const expiresAt = new Date(response.body.expiresAt as string).getTime();
-      expect(expiresAt).toBeGreaterThanOrEqual(before + expirySeconds * 1000);
+      // 1 ms of slack: the database clock counts microseconds, and `before`
+      // and the deadline are each cut to milliseconds on their own way here.
+      expect(expiresAt).toBeGreaterThanOrEqual(before + expirySeconds * 1000 - 1);
       expect(expiresAt).toBeLessThanOrEqual(after + expirySeconds * 1000);
       expect(response.body.secondsUntilExpiry).toBeGreaterThanOrEqual(expirySeconds - 2);
       expect(response.body.secondsUntilExpiry).toBeLessThanOrEqual(expirySeconds);

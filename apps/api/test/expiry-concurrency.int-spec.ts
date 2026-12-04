@@ -210,7 +210,14 @@ describe('payment against expiry', () => {
     });
   });
 
-  it('ends every one of 25 races at the deadline with exactly one consistent winner', async () => {
+  /**
+   * A smoke test, not a proof: nothing here forces the two transactions to
+   * overlap, and in most iterations one simply finishes before the other
+   * starts. What it adds is variety of timing around the deadline, each run
+   * checked for a consistent end state. The overlap itself is proven by the
+   * tests under "proven overlap" above.
+   */
+  it('ends each of 25 unsynchronised runs around the deadline with one consistent winner', async () => {
     const winners = { paid: 0, expired: 0 };
 
     for (let iteration = 0; iteration < 25; iteration++) {

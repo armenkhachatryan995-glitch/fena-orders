@@ -96,6 +96,24 @@ describe('PollingLoop', () => {
     expect(task).toHaveBeenCalledTimes(1);
   });
 
+  it('tells a long run that a stop was requested, so it can end early', async () => {
+    const running = deferred();
+    const loop = new PollingLoop(() => running.promise, 100, jest.fn());
+    loop.start();
+    await jest.advanceTimersByTimeAsync(100);
+    expect(loop.stopping).toBe(false);
+
+    const stopped = loop.stop();
+    // Already true while the run is still in flight: that run is who asks.
+    expect(loop.stopping).toBe(true);
+
+    running.resolve();
+    await stopped;
+    loop.start();
+    expect(loop.stopping).toBe(false);
+    await loop.stop();
+  });
+
   it('stop is safe when the loop was never started, and start is idempotent', async () => {
     const task = jest.fn().mockResolvedValue(undefined);
     const loop = new PollingLoop(task, 100, jest.fn());

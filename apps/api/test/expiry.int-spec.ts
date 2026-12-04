@@ -1,5 +1,6 @@
 import { type INestApplication, Logger } from '@nestjs/common';
 import type { TestingModule } from '@nestjs/testing';
+import { Prisma } from '@prisma/client';
 import { DelayedError, type Job } from 'bullmq';
 import request from 'supertest';
 import { ENV } from '../src/config/config.module';
@@ -12,6 +13,7 @@ import { QUEUE } from '../src/queues/queue-names';
 import { createTestApp } from './helpers/app';
 import { restoreAppClock, shiftAppClock } from './helpers/clock';
 import { closeDb, db, dbNow, resetDb } from './helpers/db';
+import { releaseTogether } from './helpers/locks';
 import { setDeadline, stockOf } from './helpers/orders';
 import {
   closeQueues,
@@ -20,6 +22,7 @@ import {
   testQueues,
   waitFor,
 } from './helpers/queues';
+import { trackTimers } from './helpers/timers';
 import { createTestWorker } from './helpers/worker';
 
 /** Seed stock of the two products every test order contains. */
@@ -254,7 +257,7 @@ describe('order expiry', () => {
       await pay(paid);
       await setDeadline(paid, -1_000);
 
-      await expect(sweep.sweep()).resolves.toBe(3);
+      await expect(sweep.sweep()).resolves.toEqual({ selected: 3, expired: 3 });
 
       for (const orderId of overdue) {
         expect((await order(orderId)).paymentStatus).toBe('expired');
@@ -265,17 +268,21 @@ describe('order expiry', () => {
       expect((await alice()).abandonedOrdersCount).toBe(3);
     });
 
-    it('expires each order once when two sweeps run in parallel', async () => {
-      const overdue = [
-        await placeOverdue(1_000, false),
-        await placeOverdue(1_000, false),
-        await placeOverdue(1_000, false),
-      ];
+    it('expires each order once when two sweeps go for the same orders at the same moment', async () => {
+      const oldest = await placeOverdue(60_000, false);
+      const overdue = [oldest, await placeOverdue(1_000, false), await placeOverdue(1_000, false)];
       const secondWorker = await createTestWorker();
       try {
-        const counts = await Promise.all([sweep.sweep(), secondWorker.get(ExpirySweep).sweep()]);
+        // Both sweeps select the same three orders and start with the oldest.
+        // Its row is held until both are waiting for it, so they are certain
+        // to be inside `expireOrder` for the same order at the same time.
+        const lockOldest = Prisma.sql`SELECT 1 FROM "Order" WHERE "id" = ${oldest} FOR UPDATE`;
+        const results = await releaseTogether(lockOldest, 2, () =>
+          Promise.all([sweep.sweep(), secondWorker.get(ExpirySweep).sweep()]),
+        );
 
-        expect(counts[0] + counts[1]).toBe(3);
+        expect(results.map(({ selected }) => selected)).toEqual([3, 3]);
+        expect(results[0].expired + results[1].expired).toBe(3);
       } finally {
         await secondWorker.close();
       }
@@ -286,12 +293,72 @@ describe('order expiry', () => {
       expect((await alice()).abandonedOrdersCount).toBe(3);
     });
 
+    it('keeps draining when another sweeper expired part of a full batch', async () => {
+      for (let index = 0; index < 5; index++) await placeOverdue(1_000, false);
+      const realExpire = expiry.expireOrder.bind(expiry);
+      // What losing an order to another sweeper looks like from here: it is
+      // expired, but not by this call.
+      jest.spyOn(expiry, 'expireOrder').mockImplementationOnce(async (orderId) => {
+        await realExpire(orderId);
+        return { outcome: 'not_pending' };
+      });
+
+      await sweep.drain(2);
+
+      // The first batch was full (2 selected) although this sweeper expired
+      // only 1 of it: the backlog is not drained yet, so it went on.
+      expect(await db.order.count({ where: { paymentStatus: 'pending' } })).toBe(0);
+      expect((await alice()).abandonedOrdersCount).toBe(5);
+    });
+
+    it('does not spin on a full batch of orders that cannot be expired', async () => {
+      for (let index = 0; index < 3; index++) await placeOverdue(1_000, false);
+      const expire = jest.spyOn(expiry, 'expireOrder').mockRejectedValue(new Error('deadlock'));
+
+      await sweep.drain(2);
+
+      // One batch, no progress: the rest is left to the next poll.
+      expect(expire).toHaveBeenCalledTimes(2);
+    });
+
+    it('stops between batches on shutdown instead of draining the whole backlog', async () => {
+      for (let index = 0; index < 5; index++) await placeOverdue(1_000, false);
+      const stopping = await createTestWorker();
+      const stoppingSweep = stopping.get(ExpirySweep);
+      const service = stopping.get(ExpiryService);
+      const realExpire = service.expireOrder.bind(service);
+      let firstBatchStarted!: () => void;
+      const batchRunning = new Promise<void>((resolve) => (firstBatchStarted = resolve));
+      let letBatchFinish!: () => void;
+      const gate = new Promise<void>((resolve) => (letBatchFinish = resolve));
+      jest.spyOn(service, 'expireOrder').mockImplementation(async (orderId) => {
+        firstBatchStarted();
+        await gate;
+        return realExpire(orderId);
+      });
+      const draining = stoppingSweep.drain(2);
+      await batchRunning;
+      // The batch is held until the sweep has been told to stop. The hook then
+      // waits for this hand-started drain as the loop does for its own run.
+      const realDestroy = stoppingSweep.onModuleDestroy.bind(stoppingSweep);
+      jest.spyOn(stoppingSweep, 'onModuleDestroy').mockImplementation(async () => {
+        await realDestroy();
+        letBatchFinish();
+        await draining;
+      });
+
+      await stopping.close();
+
+      // The batch of 2 in flight was finished; 3 orders wait for the next worker.
+      expect(await db.order.count({ where: { paymentStatus: 'pending' } })).toBe(3);
+    });
+
     it('takes the longest overdue orders first, up to its batch size', async () => {
       const recent = await placeOverdue(1_000, false);
       const oldest = await placeOverdue(60_000, false);
       const older = await placeOverdue(30_000, false);
 
-      await expect(sweep.sweep(2)).resolves.toBe(2);
+      await expect(sweep.sweep(2)).resolves.toEqual({ selected: 2, expired: 2 });
 
       expect((await order(oldest)).paymentStatus).toBe('expired');
       expect((await order(older)).paymentStatus).toBe('expired');
@@ -308,7 +375,7 @@ describe('order expiry', () => {
           orderId === failing ? Promise.reject(new Error('deadlock')) : realExpire(orderId),
         );
 
-      await expect(sweep.sweep()).resolves.toBe(1);
+      await expect(sweep.sweep()).resolves.toEqual({ selected: 2, expired: 1 });
 
       expect((await order(failing)).paymentStatus).toBe('pending');
       expect((await order(healthy)).paymentStatus).toBe('expired');
@@ -442,27 +509,27 @@ describe('order expiry', () => {
 
     it('leaves nothing running when it stops right after starting', async () => {
       // Whatever would keep the process alive after SIGTERM: Redis
-      // connections and timers of this process.
-      const running = async () => ({
-        redisConnections: await redisConnectionCount(),
-        timers: process.getActiveResourcesInfo().filter((kind) => kind === 'Timeout').length,
-      });
-      const before = await running();
+      // connections and timers that the worker created.
+      const redisConnectionsBefore = await redisConnectionCount();
+      const timers = trackTimers();
+      try {
+        const started = await createTestWorker({ start: true });
+        await started.close(); // the job worker is still connecting
 
-      const started = await createTestWorker({ start: true });
-      await started.close(); // the job worker is still connecting
-
-      // Short-lived timers of other libraries come and go; a leak stays.
-      await waitFor(
-        async () => {
-          const now = await running();
-          const settled =
-            now.redisConnections === before.redisConnections && now.timers <= before.timers;
-          return settled ? true : undefined;
-        },
-        5_000,
-        'the stopped worker to leave no timer and no Redis connection',
-      );
+        await waitFor(
+          async () => (timers.alive() === 0 ? true : undefined),
+          5_000,
+          'every timer of the stopped worker to end',
+        );
+        await waitFor(
+          async () =>
+            (await redisConnectionCount()) === redisConnectionsBefore ? true : undefined,
+          5_000,
+          'every Redis connection of the stopped worker to close',
+        );
+      } finally {
+        timers.stop();
+      }
     });
 
     it('lets the expiry job in flight finish when the worker shuts down', async () => {
