@@ -286,7 +286,8 @@ function Checkout({ customer }: { customer: Customer }) {
             </span>
           )}
           <p className="muted small">
-            The order is held for 10 minutes while it waits for payment.
+            Your items are held while the order waits for payment. The order page shows the time
+            left.
           </p>
         </section>
       </div>
