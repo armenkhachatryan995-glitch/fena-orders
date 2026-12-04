@@ -1,11 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { ORDER_CONFIRMATION_EMAIL } from './email-types';
+import { EMAIL_FAILURE_MODE_SETTING, ORDER_CONFIRMATION_EMAIL } from './email-types';
 import { MAILER, type Mailer } from './mailer';
 import { renderOrderConfirmation } from './order-confirmation.template';
-
-/** `SystemSetting` key of the demo switch that makes every send fail. */
-export const EMAIL_FAILURE_MODE_SETTING = 'email_failure_mode';
 
 /**
  * How long one send may own its notification. Must be longer than the longest

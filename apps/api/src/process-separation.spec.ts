@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { BullModule } from '@nestjs/bullmq';
 import { AppModule } from './app.module';
 import { QueuesModule } from './queues/queues.module';
+import { SystemModule } from './system/system.module';
 import { WorkerModule } from './worker.module';
 
 /** `@Processor()` of @nestjs/bullmq marks a class with this metadata key. */
@@ -67,12 +68,14 @@ const WORKER_ONLY_PROVIDERS: string[] = [
 ];
 
 describe('process separation', () => {
-  const api = moduleGraph(AppModule);
+  const api = moduleGraph(AppModule.register({ systemTools: false }));
+  const apiWithSystemTools = moduleGraph(AppModule.register({ systemTools: true }));
   const worker = moduleGraph(WorkerModule);
 
   it('keeps queues and Redis out of the API process', () => {
     expect(api.modules.has(QueuesModule)).toBe(false);
     expect(api.modules.has(BullModule)).toBe(false);
+    expect(api.modules.has(SystemModule)).toBe(false);
   });
 
   it('registers no job processor, relay or sweep in the API process', () => {
@@ -80,6 +83,17 @@ describe('process separation', () => {
     expect(processors(worker)).not.toEqual([]);
     for (const name of WORKER_ONLY_PROVIDERS) {
       expect(providerNames(api)).not.toContain(name);
+    }
+  });
+
+  it('gives the API the queues only with the system demo tools, and still no background work', () => {
+    expect(apiWithSystemTools.modules.has(SystemModule)).toBe(true);
+    // To show the jobs and to retry a failed email: the sanctioned exception.
+    expect(apiWithSystemTools.modules.has(QueuesModule)).toBe(true);
+
+    expect(processors(apiWithSystemTools)).toEqual([]);
+    for (const name of WORKER_ONLY_PROVIDERS) {
+      expect(providerNames(apiWithSystemTools)).not.toContain(name);
     }
   });
 

@@ -7,11 +7,8 @@ import { EmailRetryModule } from '../src/notifications/email-retry.module';
 import { EmailRetryService } from '../src/notifications/email-retry.service';
 import { EmailProcessor } from '../src/notifications/email.processor';
 import { MAILER, type MailMessage } from '../src/notifications/mailer';
-import {
-  EMAIL_FAILURE_MODE_SETTING,
-  NotificationsService,
-  SEND_LEASE_MS,
-} from '../src/notifications/notifications.service';
+import { EMAIL_FAILURE_MODE_SETTING } from '../src/notifications/email-types';
+import { NotificationsService, SEND_LEASE_MS } from '../src/notifications/notifications.service';
 import { PrismaModule } from '../src/prisma/prisma.module';
 import { QUEUE } from '../src/queues/queue-names';
 import { createTestApp } from './helpers/app';

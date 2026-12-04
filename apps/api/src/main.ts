@@ -8,7 +8,9 @@ import { configureApp } from './configure-app';
 
 async function bootstrap(): Promise<void> {
   const env = loadEnv();
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(
+    AppModule.register({ systemTools: env.ENABLE_SYSTEM_TOOLS }),
+  );
 
   configureApp(app);
   app.enableCors({ origin: env.WEB_ORIGIN });
