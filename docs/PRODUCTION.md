@@ -29,8 +29,7 @@ of it is done here. The order is the order in which I would do it.
 - Use the provider's HTTP API and pass the notification id as idempotency key. That closes the
   duplicate window that plain SMTP leaves open. Over SMTP: TLS and credentials.
 - Handle bounces and complaints by webhook. Set up SPF, DKIM and DMARC for the sender domain.
-- Add an email sweep like the refund sweep, so an email job lost from Redis is requeued
-  without a person.
+  A hard bounce should end the email sweep's retries at once, not after 24 hours.
 
 **Database**
 
@@ -64,7 +63,13 @@ of it is done here. The order is the order in which I would do it.
   them to `127.0.0.1` for development), and they get real credentials.
 - Secrets from a secrets manager, not from `.env`. Separate database users for the API, the
   worker and migrations.
-- Dependency and image scanning. A runtime image without development dependencies.
+- Dependency and image scanning, automated. `npm audit --omit=dev` on 2026-12-04 reports 7
+  vulnerable packages (6 high, 1 moderate): `react-router` 6, `zod` 3 (used only to parse the environment
+  at start-up) and the Prisma CLI's own dependencies (in the image for migrations, not on the
+  request path). Each fix is a major version upgrade: a pre-launch item, not done here.
+- Node 20 passed its end of life in April 2026. The repository pins it because it was built and
+  tested on it; move to the current LTS before production.
+- A runtime image without development dependencies.
 
 **Delivery**
 
@@ -84,8 +89,7 @@ jobs and every job can be rebuilt from Postgres:
 - Outbox rows not yet published are published when Redis is back.
 - Lost expiry jobs: the expiry sweep expires those orders, at most one sweep interval late.
 - Lost refund jobs: the refund sweep completes them.
-- Lost email jobs: the notification is still `pending` in Postgres, but today a person must
-  press retry. This is the gap the email sweep above closes.
+- Lost email jobs: the email sweep queues them again after `EMAIL_SWEEP_AFTER_SECONDS`.
 
 ## Next, as load grows
 

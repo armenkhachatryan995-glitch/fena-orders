@@ -18,11 +18,14 @@ is relational and the guards are row locks); ORM calls only (read, then write, w
 
 **Outbox table plus BullMQ on Redis.** The API writes an outbox row in the same transaction as
 the state change. A relay in the worker moves rows to BullMQ, which gives delayed jobs, retries
-with backoff and a list of failed jobs. Rejected: enqueueing from the request (if Redis is down
-or the process dies after commit, the email or the expiry job is lost); a Postgres-only queue
-such as pg-boss (simpler, and it would remove the outbox, but it puts queue load on the primary
-database and avoids the dual-write problem instead of solving it); RabbitMQ (heavier to run,
-delayed messages need a plugin).
+with backoff, a list of failed jobs and inspection out of the box. Rejected: enqueueing from the
+request (if Redis is down or the process dies after commit, the email or the expiry job is
+lost); RabbitMQ (heavier to run, delayed messages need a plugin). A Postgres-only queue such as
+pg-boss is the real alternative: jobs written in the order's transaction, no outbox, no relay, no
+Redis. I kept the outbox because it is needed anyway once any external broker or provider is
+involved, so the exercise shows the pattern. The cost: one more moving part (Redis) and
+at-least-once delivery. At small volume, where one system fewer matters most, Postgres-only is
+the better choice.
 
 **API and worker: two processes, one codebase.** They share the rules and the schema but have
 different workloads and scale separately. A unit test (`process-separation.spec.ts`) fails if
@@ -42,10 +45,20 @@ leases. Instances can disagree about the time; they share one database. Columns 
 `timestamptz`, so the session time zone does not matter. Rejected: `Date.now()` in the
 application (a real 13 minute skew showed a new order as not payable).
 
+**Changes to the given data structures.** Coupons moved from the customer record to their own
+table with `id`, `reservedByOrderId` and `usedAt`, so that holding and using a coupon is a
+conditional update of one row. The percentage is a `Decimal(5,2)`, turned into whole basis points
+for the calculation. `priceList` became two nullable integer columns, `gbpMinor` and `eurMinor`
+(null: not sold in that currency); a third currency would be a schema change. The Orders module
+also writes `Customer.completedOrdersCount`, `Customer.abandonedOrdersCount` and
+`Product.inStock`, which belong to the existing customer and product code: only as atomic
+increments and conditional updates, and in the real project through that code's own interface.
+
 **`expiresAt` is the source of truth; delayed job plus sweep.** A pending order past its
 deadline cannot be paid even if no job has run yet. The delayed job expires it on time; the
 sweep expires it if the job was lost. Rejected: only a job (lost job means stock held for ever);
-only a periodic sweep (late by up to the sweep interval).
+only a periodic sweep (late by up to the sweep interval). Refunds and emails have the same pair:
+a job, and a sweep that reads the database.
 
 **Idempotency keys on create and pay.** The key is stored with a hash of the request. Same key
 and same request returns the first result; same key with a different request is a 409. Refund
@@ -59,10 +72,15 @@ Rejected: floats; rounding VAT once on the order total (lines would not sum to i
 
 **Stock is reserved when the order is created.** Product rows are always locked in product id
 order (`stock-lock-order.ts`), so two orders with the same products cannot deadlock. Rejected:
-reserving at payment (a customer could pay for something already sold).
+reserving at payment (a customer could pay for something already sold). The price is that an
+unpaid order holds stock for the whole window. Limiting that (open orders per customer, using
+`abandonedOrdersCount`, or a shorter hold) is a production item.
 
 **Coupon held at creation, consumed at payment.** An unpaid order holds its coupon; payment
-makes that permanent; expiry frees it. So one coupon cannot discount two orders.
+makes that permanent; expiry frees it. So one coupon cannot discount two orders. Single use is
+an assumption: the given structure only has `expired`, and without it one coupon would discount
+any number of orders. A refund does not give the coupon back, or buying and refunding would mint
+discounts. Both are product decisions to confirm with the product manager.
 
 **Email claim with a lease and a fencing token.** The database, not the job id, decides whether
 to send. A worker claims the notification for 60 seconds; the send is cut off at 30. A failure
@@ -131,24 +149,28 @@ Counters and email
 
 ## Known limitations
 
-- **No authentication** (out of scope in the brief). The email identifies the customer and is
-  sent in query strings (`GET /orders?email=`). An order id is a bearer secret: whoever has it
-  can read, pay and refund the order. Order responses do not contain the email.
+- **No authentication** (out of scope in the brief). Knowing a customer's email is enough:
+  `GET /orders?email=` and `GET /customers/lookup?email=` return that customer's name, coupons
+  and order ids, and whoever has an order id can read, pay and refund the order. The email also
+  travels in query strings. Order responses do not contain it.
 - **Email is at-least-once.** If the mail server accepts the message and the worker dies before
   recording it, the retry sends a duplicate. Never a lost email, possibly a second copy.
-- **No automatic recovery for an email job lost from Redis.** Expiry and refunds have sweeps;
-  email does not. The notification stays `pending` or `failed` in the database and needs the
-  manual retry, which today is a demo tool.
+- **Email retries end.** Fast tier about 30 seconds, then the sweep every 5 minutes for 24
+  hours. After that the email stays `failed` and needs the manual retry, which today is a demo
+  tool. Nothing alerts.
 - **Relay delay.** Jobs reach Redis up to `OUTBOX_POLL_MS` (1 second) after the commit.
 - **Expiry precision.** On time when the job runs; within `EXPIRY_SWEEP_SECONDS` (60) if the job
   was lost. Payment is refused from the deadline on in both cases.
 - **Dead-lettered outbox rows** need a person: nothing alerts, the System page shows a count.
-- **Published outbox rows are never deleted.** The table grows.
+- **Published outbox rows are never deleted.** The table grows; production needs a retention job.
+- **`Refund.requestedAt` is the instance's clock** (Prisma's default), although the refund sweep
+  compares it with the database's `now()`: a skewed API moves that 2 minute threshold.
 - **Stock can be held without paying.** Unpaid orders reserve stock for the whole window and
   there is no rate limit.
 - **Simulated payment and refund.** The caller chooses the outcome; there is no provider, no
   webhook, no reconciliation.
 - **No partial refunds, shipping costs or order editing.** Coupons are not restored on refund.
 - **System page is unauthenticated** and shows customer emails. It must be off in production.
-- **Single region, single Postgres, single Redis** locally. `/health` only says the process is up.
+- **Single region, single Postgres, single Redis** locally. `/health` is liveness only: it does
+  not check Postgres or Redis.
 - **Lists use offset pagination** and the web app polls; fine at this size.

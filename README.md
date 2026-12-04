@@ -136,14 +136,14 @@ npm run dev
 | ------------------------------- | ------ | ---------------------------------------------------------------- | ---------- |
 | `npm test`                      | Node   | API unit tests: pricing and rounding, order rules, outbox routes | 99 passed  |
 |                                 |        | Web unit tests: components and pages against a fake `fetch`      | 108 passed |
-| `npm run test:int -w @fena/api` | Docker | API against real Postgres and Redis (Testcontainers), see below  | 305 passed |
+| `npm run test:int -w @fena/api` | Docker | API against real Postgres and Redis (Testcontainers), see below  | 329 passed |
 | `npm run e2e`                   | Docker | Two browser tests through the whole stack (Playwright, Chromium) | 2 passed   |
 
 Counts are from a run on 2026-12-04. Also: `npm run lint`, `npm run typecheck`.
 
 - Integration tests cover the rules (unknown email, missing price, stock, coupons), idempotent
   create and pay, the races (last item, one coupon in two orders, pay against expire), the
-  outbox relay with Redis not answering, expiry by job and by sweep, email retries and claims,
+  outbox relay with Redis not answering, expiry by job and by sweep, email retries, claims and sweep,
   refunds, and an application clock that disagrees with the database.
 - The concurrency tests do not just fire requests together. They hold the contended row locked,
   wait until the database reports every request blocked on it, then release them.

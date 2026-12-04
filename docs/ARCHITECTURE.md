@@ -53,13 +53,17 @@ demo tools read the queues and can requeue an email; they exist only with
 | Web app          | Shop, checkout, order page, order list. Shows only the actions the server offers.              | Implemented (static files behind nginx). CDN: to introduce.                               |
 | Load balancer    | One entrance, spreads requests over API instances.                                             | Simulated by nginx in the `web` container. TLS and rate limits: to introduce.             |
 | API              | Validates requests, changes state in Postgres, writes outbox rows. No background work.         | Implemented. Runs as several instances (`--scale api=2`).                                 |
-| Worker           | Outbox relay, expiry jobs, email jobs, refund jobs, expiry sweep, refund sweep. No HTTP port.  | Implemented. Runs as several instances (`--scale worker=2`).                              |
+| Worker           | Outbox relay; expiry, email and refund jobs; expiry, refund and email sweeps. No HTTP port.    | Implemented. Runs as several instances (`--scale worker=2`).                              |
 | Postgres         | Source of truth: orders, stock, coupons, payments, refunds, email state, outbox.               | Implemented (one container). Replica, backups, pooling: to introduce.                     |
 | Redis (BullMQ)   | Delayed jobs, retries with backoff, list of failed jobs. Holds nothing that cannot be rebuilt. | Implemented (one container, append-only file). Managed, highly available: to introduce.   |
 | Email provider   | Delivers the confirmation email.                                                               | Simulated: real SMTP to Mailpit. Provider with idempotency key and bounces: to introduce. |
 | Payment provider | Takes payments and refunds, reports results by webhook.                                        | Simulated: the caller chooses the outcome; a refund is a 3 second wait. To introduce.     |
 | Observability    | Structured logs, metrics, alerts.                                                              | To introduce. Today: process logs and the System demo page.                               |
 | Authentication   | Who the customer is, and which orders they may see.                                            | To introduce (out of scope in the brief). Today the email identifies the customer.        |
+
+Redis can be rebuilt from Postgres: the relay publishes outbox rows that were not published yet,
+and for jobs that were already in Redis the expiry sweep expires overdue orders, the refund sweep
+completes pending refunds and the email sweep queues unsent emails again.
 
 ## Data flows
 
@@ -98,9 +102,16 @@ demo tools read the queues and can requeue an email; they exist only with
 1. The relay turns `order.paid` into the job `email-<orderId>`.
 2. The worker claims the notification with one `UPDATE` (a 60 second lease, attempt counter +1),
    sends outside any transaction with a 30 second limit, then records `sent`.
-3. A failed send is retried by BullMQ with exponential backoff, `EMAIL_MAX_ATTEMPTS` times. The
-   last attempt marks the notification `failed`. It can be retried by hand (System page).
-4. A failure is only recorded if the notification still carries this claim's attempt number, so
+3. Fast tier: a failed send is retried by BullMQ with exponential backoff, `EMAIL_MAX_ATTEMPTS`
+   times (by default 5 sends within about 30 seconds). The last attempt marks the notification
+   `failed`.
+4. Slow tier: every `EMAIL_SWEEP_SECONDS` the email sweep takes the unsent emails that nothing
+   has touched for `EMAIL_SWEEP_AFTER_SECONDS` (5 minutes) and queues them again, each with a
+   full set of fast attempts. This also re-creates a job that was lost from Redis.
+5. The sweep gives up when the email is older than `EMAIL_GIVE_UP_AFTER_SECONDS` (24 hours), so
+   a bad address is not retried for ever. It then stays `failed` until someone retries it by
+   hand (System page), which is possible at any time.
+6. A failure is only recorded if the notification still carries this claim's attempt number, so
    a stalled worker cannot overwrite the result of the worker that took over.
 
 **Refund** (`POST /orders/:id/refund`)

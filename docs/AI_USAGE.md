@@ -77,23 +77,25 @@ Three findings, as the reviewer wrote them:
 
 Issues found after the code was written and "green", and the commit that fixed each.
 
-| What was wrong                                                                                      | How it was found       | Fix       |
-| --------------------------------------------------------------------------------------------------- | ---------------------- | --------- |
-| A large basket overflowed the 32-bit total; a coupon above 100% gave a negative price               | Review                 | `cc55fe8` |
-| Tests that could not fail (a sum compared with itself)                                              | Review                 | `57f12b6` |
-| Order detail returned the customer's email, the only credential; isolation level not stated         | Review                 | `bf9a0e2` |
-| Concurrency tests fired requests together but did not prove they overlapped                         | Review                 | `c527ece` |
-| Deadline fields and job delay used the application clock, the deadline the database clock           | Running it (see below) | `e929cf1` |
-| `queue.add` never rejects while Redis is down: relay tick and SIGTERM hung                          | Review                 | `bf5322c` |
-| Unroutable outbox rows were retried for ever and could starve the batch                             | Review                 | `75c87b7` |
-| An expiry job that woke early used up its 5 attempts in about 15 seconds                            | Review                 | `e77a410` |
-| Deadline SQL depended on the session time zone (`timestamp` against `now()`)                        | Review                 | `f9c62b2` |
-| Shutdown waited for the whole backlog; "parallel" tests passed when run one after another           | Review                 | `f6c566c` |
-| A slow sender could overwrite another worker's `sent` with `failed`; a send could outlive its lease | Review                 | `d0444a4` |
-| A refund whose job was lost from Redis stayed `refund_pending` for ever                             | Review                 | `327dbc5` |
-| A `pending` email behind a dead job could not be retried                                            | Review                 | `5e1e34a` |
-| A test helper counted its own timer: 1 failure in 10 runs                                           | Repeated full runs     | `9512770` |
-| Web: order created, answer lost, reload, "Place order" created a second order                       | Review                 | `baa49b3` |
+| What was wrong                                                                                      | How it was found               | Fix       |
+| --------------------------------------------------------------------------------------------------- | ------------------------------ | --------- |
+| A large basket overflowed the 32-bit total; a coupon above 100% gave a negative price               | Review                         | `cc55fe8` |
+| Tests that could not fail (a sum compared with itself)                                              | Review                         | `57f12b6` |
+| Order detail returned the customer's email, the only credential; isolation level not stated         | Review                         | `bf9a0e2` |
+| Concurrency tests fired requests together but did not prove they overlapped                         | Review                         | `c527ece` |
+| Deadline fields and job delay used the application clock, the deadline the database clock           | Running it (see below)         | `e929cf1` |
+| `queue.add` never rejects while Redis is down: relay tick and SIGTERM hung                          | Review                         | `bf5322c` |
+| Unroutable outbox rows were retried for ever and could starve the batch                             | Review                         | `75c87b7` |
+| An expiry job that woke early used up its 5 attempts in about 15 seconds                            | Review                         | `e77a410` |
+| Deadline SQL depended on the session time zone (`timestamp` against `now()`)                        | Review                         | `f9c62b2` |
+| Shutdown waited for the whole backlog; "parallel" tests passed when run one after another           | Review                         | `f6c566c` |
+| A slow sender could overwrite another worker's `sent` with `failed`; a send could outlive its lease | Review                         | `d0444a4` |
+| A refund whose job was lost from Redis stayed `refund_pending` for ever                             | Review                         | `327dbc5` |
+| A `pending` email behind a dead job could not be retried                                            | Review                         | `5e1e34a` |
+| A test helper counted its own timer: 1 failure in 10 runs                                           | Repeated full runs             | `9512770` |
+| Web: order created, answer lost, reload, "Place order" created a second order                       | Review                         | `baa49b3` |
+| An email whose job gave up or was lost from Redis waited for a person: no email sweep               | Writing the docs, final review | `62d09ff` |
+| Postgres and Redis published on all interfaces; a NUL character in an id gave a 500                 | Final review                   | `1243fd0` |
 
 Three more fixes followed the frontend tasks: stale polls hiding the order state (`0fc79d8`),
 the quantity limit of backorder products (`1788bcc`), status changes not announced to screen
@@ -120,7 +122,7 @@ both directions, and the whole suite passes with the host shifted by 13 minutes 
 
 - Lint, typecheck, unit and integration tests were re-run by the main session after every task
   group, never taken from an agent's report. Counts over time (unit / integration): 86 / 214,
-  87 / 229, 99 / 280, 99 / 304; now 99 API unit, 305 integration, 108 web unit, 2 browser tests.
+  87 / 229, 99 / 280, 99 / 304; now 99 API unit, 329 integration, 108 web unit, 2 browser tests.
 - Each concurrency test was seen failing with its guard replaced by read-then-write (`c527ece`).
 - Manual runs on the Compose stack: two API and two worker instances, worker stopped, Redis
   stopped. Results are in [ARCHITECTURE.md](ARCHITECTURE.md#verified-behaviour).
