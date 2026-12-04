@@ -1,0 +1,154 @@
+# Decisions, assumptions and limitations
+
+Answers section 8.4 of the brief: key technical decisions and the reasons, business assumptions,
+and known limitations.
+
+## Technical decisions
+
+**NestJS.** The task is "add an Orders module to an existing project". Nest gives modules,
+dependency injection, validation, OpenAPI and a BullMQ integration without glue code. Rejected:
+plain Express or Fastify, which would mean writing that structure by hand.
+
+**Postgres with Prisma; raw SQL for the guards.** Stock, coupons and status changes need
+transactions and row locks, so a relational database. Prisma gives typed queries and migrations.
+Raw SQL is used where one statement must check and change a row, use the database clock, return
+the changed row or skip locked rows: stock reserve and release, pay, expire, the refund
+transitions, the email claim, the relay query and the sweeps. Rejected: a document store (the data
+is relational and the guards are row locks); ORM calls only (read, then write, which races).
+
+**Outbox table plus BullMQ on Redis.** The API writes an outbox row in the same transaction as
+the state change. A relay in the worker moves rows to BullMQ, which gives delayed jobs, retries
+with backoff and a list of failed jobs. Rejected: enqueueing from the request (if Redis is down
+or the process dies after commit, the email or the expiry job is lost); a Postgres-only queue
+such as pg-boss (simpler, and it would remove the outbox, but it puts queue load on the primary
+database and avoids the dual-write problem instead of solving it); RabbitMQ (heavier to run,
+delayed messages need a plugin).
+
+**API and worker: two processes, one codebase.** They share the rules and the schema but have
+different workloads and scale separately. A unit test (`process-separation.spec.ts`) fails if
+the API module imports a processor, the relay or a sweep. Rejected: one process (a slow email
+would compete with requests); separate services (no need yet).
+
+**Conditional single-statement updates, not explicit locks.** For example
+`UPDATE "Product" SET "inStock" = "inStock" - n WHERE id = ? AND ("allowSellingWhenOutOfStock" OR "inStock" >= n)`.
+The statement checks and changes under the row lock it takes; the loser re-checks and matches
+nothing. Transactions name READ COMMITTED explicitly because this relies on it. Rejected:
+`SELECT ... FOR UPDATE` then update (two round trips, easy to forget); optimistic version
+columns (need retry loops); SERIALIZABLE (retries everywhere).
+
+**One clock.** Deadlines are set, compared and reported with the database's `now()`:
+`expiresAt`, pay and expire conditions, `secondsUntilExpiry`, the delay of the expiry job, email
+leases. Instances can disagree about the time; they share one database. Columns are
+`timestamptz`, so the session time zone does not matter. Rejected: `Date.now()` in the
+application (a real 13 minute skew showed a new order as not payable).
+
+**`expiresAt` is the source of truth; delayed job plus sweep.** A pending order past its
+deadline cannot be paid even if no job has run yet. The delayed job expires it on time; the
+sweep expires it if the job was lost. Rejected: only a job (lost job means stock held for ever);
+only a periodic sweep (late by up to the sweep interval).
+
+**Idempotency keys on create and pay.** The key is stored with a hash of the request. Same key
+and same request returns the first result; same key with a different request is a 409. Refund
+needs no key: the transition `paid` to `refund_pending` can happen once, a repeat gets a 409 and
+changes nothing.
+
+**Money.** Integer minor units everywhere. Coupon percentages are converted to basis points as
+decimals (5.5% is exactly 550). Per line: subtotal, discount (rounded half up), VAT on the
+discounted amount (rounded half up). Order totals are sums of lines, so they always add up.
+Rejected: floats; rounding VAT once on the order total (lines would not sum to it).
+
+**Stock is reserved when the order is created.** Product rows are always locked in product id
+order (`stock-lock-order.ts`), so two orders with the same products cannot deadlock. Rejected:
+reserving at payment (a customer could pay for something already sold).
+
+**Coupon held at creation, consumed at payment.** An unpaid order holds its coupon; payment
+makes that permanent; expiry frees it. So one coupon cannot discount two orders.
+
+**Email claim with a lease and a fencing token.** The database, not the job id, decides whether
+to send. A worker claims the notification for 60 seconds; the send is cut off at 30. A failure
+is recorded only if the attempt number is still its own. A crashed worker needs no cleanup: the
+lease runs out. Rejected: a transaction held open during SMTP (pins a connection per email).
+
+**Dead-letter only rows that can never be delivered.** An outbox row with an unknown type or a
+malformed payload is marked failed at once so it cannot block newer rows. A row that fails
+because Redis is down is retried without limit: the row is healthy, Redis is not.
+
+**The server computes what the client shows.** Prices come from `POST /orders/quote`;
+`availableActions` and `secondsUntilExpiry` come with the order. The web app never calculates
+money or decides whether an order can be paid. It polls the order every 3 seconds while it can
+still change.
+
+**System tools behind a flag.** `/system` shows internals and has no authentication. With
+`ENABLE_SYSTEM_TOOLS=false` the module is not loaded: the routes are 404 and the API has no
+Redis connection.
+
+**Tests.** Integration tests run against real Postgres and Redis (Testcontainers), because the
+guards are SQL and locks; a mock would prove nothing. Concurrency tests hold the contended row,
+wait until `pg_locks` shows every request blocked, then release them, so the overlap is proven
+and not hoped for. Two browser tests cover the whole stack once. Rejected: many browser tests
+(slow, and the rules are already tested below).
+
+## Business assumptions
+
+Customer and price
+
+- The email must match an existing customer (compared without case); otherwise 404, no order.
+- Country and currency come from the customer record. VAT: GB 20%, IE 23%, by delivery country.
+  Country and currency are independent (a GB customer may pay in EUR).
+- A product with no price in the customer's currency cannot be ordered.
+- Prices, product names, VAT rate and coupon are copied into the order at creation.
+- An order has 1 to 50 products, quantity 1 to 999 each. Repeated products are merged.
+
+Coupons
+
+- One coupon per order. It must belong to the customer and not be expired.
+- A coupon is single-use. A coupon with no category discounts every line; a category coupon
+  discounts only lines of that category and is rejected if no line matches.
+- Held by the unpaid order, used when paid, free again when the order expires. A refund does
+  not give it back.
+
+Stock
+
+- Reserved at creation, returned on expiry and when a refund completes.
+- `allowSellingWhenOutOfStock` off: more than the stock is rejected. On: accepted, stock may go
+  negative (backorder).
+
+Statuses
+
+- Payment: `pending` to `paid` or `expired`; `paid` to `refund_pending` to `refunded`.
+- Order: `open` to `confirmed` (paid) or `cancelled` (expired); `confirmed` to `cancelled` when
+  the refund completes.
+- A failed payment attempt is recorded; the order stays `pending` and can be paid until the
+  deadline. The deadline is fixed at creation and is not extended.
+- Pay and expire at the same moment: exactly one wins.
+- Refunds are full, one per order, only for a `paid` order.
+
+Counters and email
+
+- Paid: `completedOrdersCount` +1. Expired: `abandonedOrdersCount` +1. A refund changes neither.
+- One confirmation email per order, sent after payment. A failed email never changes the
+  payment or the order.
+
+## Known limitations
+
+- **No authentication** (out of scope in the brief). The email identifies the customer and is
+  sent in query strings (`GET /orders?email=`). An order id is a bearer secret: whoever has it
+  can read, pay and refund the order. Order responses do not contain the email.
+- **Email is at-least-once.** If the mail server accepts the message and the worker dies before
+  recording it, the retry sends a duplicate. Never a lost email, possibly a second copy.
+- **No automatic recovery for an email job lost from Redis.** Expiry and refunds have sweeps;
+  email does not. The notification stays `pending` or `failed` in the database and needs the
+  manual retry, which today is a demo tool.
+- **Relay delay.** Jobs reach Redis up to `OUTBOX_POLL_MS` (1 second) after the commit.
+- **Expiry precision.** On time when the job runs; within `EXPIRY_SWEEP_SECONDS` (60) if the job
+  was lost. Payment is refused from the deadline on in both cases.
+- **Dead-lettered outbox rows** need a person: nothing alerts, the System page shows a count.
+- **Published outbox rows are never deleted.** The table grows.
+- **Stock can be held without paying.** Unpaid orders reserve stock for the whole window and
+  there is no rate limit.
+- **Simulated payment and refund.** The caller chooses the outcome; there is no provider, no
+  webhook, no reconciliation.
+- **No partial refunds, shipping costs or order editing.** Coupons are not restored on refund.
+- **System page is unauthenticated** and shows customer emails. It must be off in production.
+- **Single region, single Postgres, single Redis** locally. `/health` only says the process is up.
+- **Lists use offset pagination** and the web app polls; fine at this size.
