@@ -1,4 +1,5 @@
 import { getQueueToken } from '@nestjs/bullmq';
+import { Logger } from '@nestjs/common';
 import type { TestingModule } from '@nestjs/testing';
 import { Prisma } from '@prisma/client';
 import type { Queue } from 'bullmq';
@@ -61,6 +62,8 @@ describe('outbox relay', () => {
     return orderIds;
   };
   const unpublished = () => db.outboxEvent.count({ where: { publishedAt: null } });
+  const eventOf = (orderId?: string) =>
+    db.outboxEvent.findFirstOrThrow({ where: { payload: { path: ['orderId'], equals: orderId } } });
   const jobCount = () => testQueues()[QUEUE.orderExpiry].getJobCountByTypes('delayed', 'waiting');
 
   it('turns an unpublished order.created row into a delayed expiry job', async () => {
@@ -214,12 +217,33 @@ describe('outbox relay', () => {
     for (const orderId of [first, third]) {
       expect(await testQueues()[QUEUE.orderExpiry].getJob(`expire-${orderId}`)).toBeDefined();
     }
+    // Recorded for whoever investigates, but not a dead letter: it is retried.
+    expect(await eventOf(second)).toMatchObject({
+      attempts: 1,
+      lastError: 'Redis said no',
+      failedAt: null,
+    });
+    expect(await eventOf(first)).toMatchObject({ attempts: 0, lastError: null });
 
     // Redis is back: the next tick picks the row up.
     jest.restoreAllMocks();
     await expect(relay.tick()).resolves.toBe(1);
     expect(await unpublished()).toBe(0);
     expect(await jobCount()).toBe(3);
+  });
+
+  it('keeps retrying a row however often its enqueue fails: a Redis outage is not poison', async () => {
+    const [orderId] = await addCreatedEvents(1);
+    jest.spyOn(expiryQueue, 'add').mockRejectedValue(new Error('READONLY replica'));
+
+    for (let attempt = 0; attempt < 30; attempt++) {
+      await expect(relay.tick()).resolves.toBe(0);
+    }
+    expect(await eventOf(orderId)).toMatchObject({ attempts: 30, failedAt: null });
+
+    jest.restoreAllMocks();
+    await expect(relay.tick()).resolves.toBe(1);
+    expect(await testQueues()[QUEUE.orderExpiry].getJob(`expire-${orderId}`)).toBeDefined();
   });
 
   describe('when Redis does not answer', () => {
@@ -249,6 +273,7 @@ describe('outbox relay', () => {
       // The rows behind the first one were not tried: each would have waited too.
       expect(add).toHaveBeenCalledTimes(1);
       expect(await unpublished()).toBe(3);
+      expect(await db.outboxEvent.count({ where: { failedAt: { not: null } } })).toBe(0);
 
       // Redis is back.
       jest.restoreAllMocks();
@@ -328,7 +353,7 @@ describe('outbox relay', () => {
     });
   });
 
-  it('leaves an event it cannot route unpublished without blocking the batch', async () => {
+  it('dead-letters an event it cannot route, once, and publishes the rest of the batch', async () => {
     await db.outboxEvent.createMany({
       data: [
         { type: 'order.teleported', payload: { orderId: newOrderId() }, createdAt: new Date(0) },
@@ -336,15 +361,44 @@ describe('outbox relay', () => {
       ],
     });
     await addCreatedEvents(2);
+    const logged = jest.spyOn(Logger.prototype, 'error');
 
     await expect(relay.tick()).resolves.toBe(2);
 
-    const pending = await db.outboxEvent.findMany({
-      where: { publishedAt: null },
+    const deadLetters = await db.outboxEvent.findMany({
+      where: { failedAt: { not: null } },
       orderBy: { createdAt: 'asc' },
     });
-    expect(pending.map(({ type }) => type)).toEqual(['order.teleported', 'order.created']);
+    expect(deadLetters.map(({ type }) => type)).toEqual(['order.teleported', 'order.created']);
+    for (const row of deadLetters) {
+      expect(row.publishedAt).toBeNull();
+      expect(row.lastError).toMatch(/no route/i);
+    }
     expect(await jobCount()).toBe(2);
+
+    // Never picked up, and so never logged, again.
+    await expect(relay.tick()).resolves.toBe(0);
+    expect(logged).toHaveBeenCalledTimes(2);
+  });
+
+  it('delivers a valid row that is behind a full batch of unroutable rows', async () => {
+    const batchSize = 5;
+    const [orderId] = await addCreatedEvents(1);
+    // A whole batch of poison, all of it older than the valid row.
+    await db.outboxEvent.createMany({
+      data: Array.from({ length: batchSize }, (_, index) => ({
+        type: 'order.teleported',
+        payload: {},
+        createdAt: new Date(index),
+      })),
+    });
+
+    await relay.tick(batchSize);
+    await relay.tick(batchSize);
+
+    expect(await testQueues()[QUEUE.orderExpiry].getJob(`expire-${orderId}`)).toBeDefined();
+    expect((await eventOf(orderId)).publishedAt).toBeInstanceOf(Date);
+    expect(await db.outboxEvent.count({ where: { failedAt: { not: null } } })).toBe(batchSize);
   });
 
   describe('started worker', () => {

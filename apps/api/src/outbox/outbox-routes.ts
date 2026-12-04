@@ -83,7 +83,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * The job an outbox event becomes. Null when the event type is unknown or its
- * payload is malformed: such a row cannot be delivered and is left for a human.
+ * payload is malformed: such a row can never be delivered, and the relay
+ * dead-letters it.
  */
 export function routeOutboxEvent(
   event: { type: string; payload: unknown },

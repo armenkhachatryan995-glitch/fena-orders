@@ -184,14 +184,27 @@ model EmailNotification {
 
 /// Written in the same transaction as the state change it announces;
 /// the relay publishes unsent rows to the queues.
+///
+/// A row is waiting while `publishedAt` and `failedAt` are both null.
+/// `failedAt` marks a dead letter: a row the relay can never deliver (unknown
+/// type, malformed payload). It is skipped from then on so that it cannot
+/// hold up newer rows; `lastError` says why. Clear `failedAt` to retry it.
+/// `attempts` and `lastError` also record enqueues that failed (Redis down);
+/// those rows stay waiting and are retried on every tick.
 model OutboxEvent {
   id          String    @id @default(uuid())
   type        String
   payload     Json
   createdAt   DateTime  @default(now())
   publishedAt DateTime?
+  attempts    Int       @default(0)
+  failedAt    DateTime?
+  lastError   String?
 
-  @@index([publishedAt, createdAt])
+  /// Serves the relay's query: both IS NULL conditions, then `createdAt` order.
+  /// A partial index (WHERE both are null) would be smaller, but Prisma cannot
+  /// describe one and would report it as drift; a plain index stays in sync.
+  @@index([publishedAt, failedAt, createdAt])
 }
 
 model SystemSetting {
