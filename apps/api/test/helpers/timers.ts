@@ -2,6 +2,12 @@ import { createHook } from 'node:async_hooks';
 
 interface TimerLike {
   hasRef(): boolean;
+  /**
+   * Node sets this on a Timeout the moment it is cleared, and right after the
+   * callback of a one-shot timer has run. Not public API, but it is the only
+   * synchronous signal: see `alive()`.
+   */
+  _destroyed?: boolean;
 }
 
 /**
@@ -17,13 +23,21 @@ export function trackTimers(): { alive: () => number; stop: () => void } {
     init(asyncId, type, _triggerAsyncId, resource) {
       if (type === 'Timeout') timers.set(asyncId, resource as unknown as TimerLike);
     },
+    // Only keeps the map small. It cannot be what decides `alive()`: Node
+    // delivers `destroy` later, from its own queue, not when the timer ends.
     destroy(asyncId) {
       timers.delete(asyncId);
     },
   }).enable();
 
   return {
-    alive: () => [...timers.values()].filter((timer) => timer.hasRef()).length,
+    // `_destroyed` and not the `destroy` hook, because whoever polls this
+    // with `waitFor` sleeps on a timer between polls. That timer has fired
+    // when the next poll runs, but its `destroy` has not arrived yet: counted
+    // by the hook alone, the poller's own timer would keep the count above 0
+    // on every poll but the first. test/helpers/timers.int-spec.ts fails if a
+    // Node version ever drops the field.
+    alive: () => [...timers.values()].filter((timer) => !timer._destroyed && timer.hasRef()).length,
     stop: () => {
       hook.disable();
       timers.clear();
