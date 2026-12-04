@@ -35,7 +35,10 @@ export class EmailRetryService {
 
   /**
    * Puts the confirmation email of the order back in the queue. Throws
-   * `TimeoutError` when Redis does not answer; nothing has changed then.
+   * `TimeoutError` when Redis does not answer in time. The status is then
+   * unchanged, but the abandoned call is not cancelled (see `withTimeout`):
+   * the job may still be queued once Redis is back. That is safe, a job
+   * sends whatever is not `sent`, and so is asking again.
    *
    * Which emails: every one that is not `sent` and has no live job. Not only
    * the `failed` ones, because a notification can be left `pending` with a

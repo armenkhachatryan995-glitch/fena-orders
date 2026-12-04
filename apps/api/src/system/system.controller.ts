@@ -70,7 +70,10 @@ export class SystemController {
       'EMAIL_RETRY_NOT_NEEDED: a job for the email is waiting or running; nothing was changed.',
   })
   @ApiServiceUnavailableResponse({
-    description: 'SERVICE_BUSY: Redis did not answer; nothing was changed.',
+    description:
+      'SERVICE_BUSY: Redis did not answer in time. The status of the email was not changed. ' +
+      'The request to Redis is not cancelled, so the job may still be queued when Redis is ' +
+      'back; repeating the retry is safe either way.',
   })
   async retryEmail(@Param('orderId') orderId: string): Promise<EmailRetryDto> {
     await this.system.retryEmail(orderId);

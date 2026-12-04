@@ -202,7 +202,7 @@ describe('order confirmation email', () => {
       });
     });
 
-    it('lets one of two workers send when both get the job at the same moment', async () => {
+    it('lets only the first of two send calls through while its send is in flight', async () => {
       const orderId = await placeAndPay();
       const secondWorker = await createWorker();
       try {

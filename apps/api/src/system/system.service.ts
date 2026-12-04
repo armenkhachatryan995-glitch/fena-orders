@@ -78,7 +78,7 @@ export class SystemService {
       if (!(error instanceof TimeoutError)) throw error;
       throw new DomainError(
         'SERVICE_BUSY',
-        'The queue did not answer; the email was not retried',
+        'The queue did not answer in time; the retry was not confirmed, try again',
         HttpStatus.SERVICE_UNAVAILABLE,
       );
     }
@@ -123,7 +123,9 @@ export class SystemService {
 
   private async recentEmails(): Promise<SystemEmailDto[]> {
     const rows = await this.prisma.emailNotification.findMany({
-      // A notification is created by the payment, so this is "newest first".
+      // Newest first. A notification has no timestamp of its own until it is
+      // sent, but it is created by the payment, so the order's `paidAt` is its
+      // age; sorting through the relation is fine for a demo page of 50 rows.
       orderBy: [{ order: { paidAt: 'desc' } }, { id: 'desc' }],
       take: EMAILS_SHOWN,
       select: {
