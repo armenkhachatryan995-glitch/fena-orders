@@ -1,6 +1,6 @@
 import { Link, useParams } from 'react-router-dom';
 import { hasCode } from '../api/client';
-import { useOrder, usePayOrder, useRefundOrder } from '../api/hooks';
+import { orderCanStillChange, useOrder, usePayOrder, useRefundOrder } from '../api/hooks';
 import type { Order, PaymentRequestOutcome } from '../api/types';
 import { ErrorBlock, InlineError } from '../components/ErrorBlock';
 import { ExpiryCountdown } from '../components/ExpiryCountdown';
@@ -14,12 +14,23 @@ import { formatMoney } from '../lib/money';
 
 export function OrderPage() {
   const { id = '' } = useParams();
+  // The key gives every order its own component: the unanswered payment key,
+  // the last payment answer, an error or a half-confirmed refund of one order
+  // can never show up on another.
+  return <OrderDetails key={id} id={id} />;
+}
+
+function OrderDetails({ id }: { id: string }) {
   const order = useOrder(id);
   const pay = usePayOrder(id);
   const refund = useRefundOrder(id);
 
-  if (order.isPending) return <p className="loading">Loading the order…</p>;
-  if (order.isError) {
+  // Branch on the DATA, not on `isError`: a failed background refresh sets
+  // `isError` while the last good order is still there. Only having no order
+  // at all is a reason to replace the page with an error.
+  const data = order.data;
+  if (!data) {
+    if (order.isPending) return <p className="loading">Loading the order…</p>;
     return (
       <div className="stack">
         <ErrorBlock
@@ -32,7 +43,6 @@ export function OrderPage() {
     );
   }
 
-  const data = order.data;
   const onPay = (outcome: PaymentRequestOutcome) => {
     refund.reset();
     pay.mutate(outcome);
@@ -41,7 +51,14 @@ export function OrderPage() {
     pay.reset();
     refund.mutate();
   };
-  const actionError = pay.error ?? refund.error;
+  // The error of an action is shown only while the server still offers that
+  // action. Once it does not, the order has moved on (the "unanswered" payment
+  // went through after all, the order expired, someone else refunded it) and
+  // the status message tells the real story; an old "could not reach the
+  // server" next to "Paid" would contradict it.
+  const payError = data.availableActions.includes('pay') ? pay.error : null;
+  const refundError = data.availableActions.includes('refund') ? refund.error : null;
+  const actionError = payError ?? refundError;
   // The answer to the last click, until the next click replaces it.
   const lastAttempt = pay.data?.attempt;
 
@@ -96,6 +113,23 @@ export function OrderPage() {
               onRefund={onRefund}
             />
             {actionError && <InlineError error={actionError} />}
+            {/* Not alerts: the order above is still the last one the server
+                confirmed. While the page polls, the next poll is the retry. */}
+            {order.isError &&
+              (orderCanStillChange(data) ? (
+                <p className="muted small">Could not refresh this order, retrying…</p>
+              ) : (
+                <p className="muted small">
+                  Could not refresh this order.{' '}
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    onClick={() => void order.refetch()}
+                  >
+                    Try again
+                  </button>
+                </p>
+              ))}
           </section>
 
           <section className="card" aria-labelledby="order-items">

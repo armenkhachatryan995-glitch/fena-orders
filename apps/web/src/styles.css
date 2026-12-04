@@ -681,6 +681,11 @@ a {
   opacity: 0.5;
 }
 
+/* Says in words what the dimming means. One line is reserved so it never shifts the button. */
+.breakdown-note {
+  min-height: 1.5em;
+}
+
 .breakdown-row {
   display: flex;
   justify-content: space-between;

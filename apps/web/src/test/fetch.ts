@@ -47,3 +47,25 @@ export function stubFetch(handler: Handler): RecordedCall[] {
   });
   return calls;
 }
+
+/** A response the test sends later, to script "this answer arrives after that one". */
+export function deferredResponse(): {
+  promise: Promise<Response>;
+  resolve: (response: Response) => void;
+} {
+  let resolve: (response: Response) => void = () => undefined;
+  const promise = new Promise<Response>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
+/**
+ * Makes TanStack Query refetch as if the tab came back into view (it listens
+ * for `visibilitychange`). A way to start a background refetch without waiting
+ * for the 3 s poll.
+ */
+export function returnToTab(): void {
+  window.dispatchEvent(new Event('visibilitychange'));
+}
+
+/** Long enough for an answer that already arrived to be rendered (or wrongly rendered). */
+export const settle = () => new Promise((resolve) => setTimeout(resolve, 50));

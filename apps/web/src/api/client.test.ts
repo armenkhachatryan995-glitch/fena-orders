@@ -55,6 +55,23 @@ describe('api client', () => {
     expect(error).toMatchObject({ status: 502, code: 'BAD_RESPONSE' });
   });
 
+  it('fails with BAD_RESPONSE when a successful response has no JSON body', async () => {
+    // Every endpoint of this API answers with JSON. "200, but empty" or
+    // "200, but a proxy's HTML" must not reach a page as `undefined`.
+    stubFetch(() => new Response('', { status: 200 }));
+    expect(await rejection(api.getOrder('some-order'))).toMatchObject({
+      name: 'ApiError',
+      status: 200,
+      code: 'BAD_RESPONSE',
+    });
+
+    stubFetch(() => new Response('<html>Welcome</html>', { status: 200 }));
+    expect(await rejection(api.getOrder('some-order'))).toMatchObject({
+      status: 200,
+      code: 'BAD_RESPONSE',
+    });
+  });
+
   it('reports an unreachable server as NETWORK_ERROR', async () => {
     vi.stubGlobal('fetch', () => Promise.reject(new TypeError('Failed to fetch')));
 

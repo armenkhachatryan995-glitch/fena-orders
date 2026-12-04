@@ -98,13 +98,27 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   // crash the parser.
   const text = await response.text();
   let body: unknown;
+  let isJson = false;
   try {
-    body = text === '' ? undefined : JSON.parse(text);
+    if (text !== '') {
+      body = JSON.parse(text);
+      isJson = true;
+    }
   } catch {
-    body = undefined;
+    // Not JSON: handled below as "not the contract".
   }
 
-  if (response.ok) return body as T;
+  if (response.ok) {
+    if (isJson) return body as T;
+    // Every endpoint of this API answers with a JSON body (none uses 204), so
+    // "2xx without JSON" is a broken answer (a proxy page, a cut-off response).
+    // Failing here beats handing `undefined` to a page that expects an order.
+    throw new ApiError(
+      response.status,
+      'BAD_RESPONSE',
+      'The server sent an answer this app could not read. Please try again.',
+    );
+  }
 
   if (isErrorBody(body)) {
     const { code, message, details } = body.error;

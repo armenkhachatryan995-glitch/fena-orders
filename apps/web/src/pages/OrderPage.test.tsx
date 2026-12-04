@@ -1,11 +1,19 @@
-import { QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createQueryClient } from '../api/hooks';
+import { createQueryClient, queryKeys } from '../api/hooks';
 import type { Order } from '../api/types';
-import { type RecordedCall, errorResponse, jsonResponse, stubFetch } from '../test/fetch';
+import {
+  type RecordedCall,
+  deferredResponse,
+  errorResponse,
+  jsonResponse,
+  returnToTab,
+  settle,
+  stubFetch,
+} from '../test/fetch';
 import { order } from '../test/fixtures';
 import { OrderPage } from './OrderPage';
 
@@ -14,13 +22,17 @@ afterEach(() => vi.unstubAllGlobals());
 const isPay = (call: RecordedCall) => call.method === 'POST' && call.path.endsWith('/payments');
 const keyOf = (call: RecordedCall | undefined) => call?.headers.get('Idempotency-Key');
 
-function renderOrderPage(id: string) {
+const isGet = (call: RecordedCall) => call.method === 'GET';
+
+function renderOrderPage(id: string, client: QueryClient = createQueryClient()) {
   render(
-    <QueryClientProvider client={createQueryClient()}>
+    <QueryClientProvider client={client}>
       <MemoryRouter
         initialEntries={[`/orders/${id}`]}
         future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
       >
+        {/* Not part of the app: lets a test move from one order to another. */}
+        <Link to="/orders/order-b">Open order B</Link>
         <Routes>
           <Route path="/orders/:id" element={<OrderPage />} />
         </Routes>
@@ -28,6 +40,40 @@ function renderOrderPage(id: string) {
     </QueryClientProvider>,
   );
 }
+
+const succeededAttempt = {
+  id: 'attempt-2',
+  outcome: 'succeeded' as const,
+  failureReason: null,
+  createdAt: '2026-12-04T10:02:00.000Z',
+};
+
+/** Paid, email sent: a final state, so the page does not poll. */
+const PAID = order({
+  status: 'confirmed',
+  paymentStatus: 'paid',
+  secondsUntilExpiry: 0,
+  paidAt: '2026-12-04T10:02:00.000Z',
+  availableActions: ['refund'],
+  paymentAttempts: [succeededAttempt],
+  emails: [
+    { type: 'order_confirmation', status: 'sent', attempts: 1, sentAt: '2026-12-04T10:02:05.000Z' },
+  ],
+});
+
+const REFUNDING: Order = {
+  ...PAID,
+  paymentStatus: 'refund_pending',
+  availableActions: [],
+  refund: {
+    status: 'pending',
+    amountMinor: 2940,
+    requestedAt: '2026-12-04T10:03:00.000Z',
+    completedAt: null,
+  },
+};
+
+const busy = () => errorResponse(503, 'SERVICE_BUSY', 'The service is busy, please try again');
 
 const failedAttempt = {
   id: 'attempt-1',
@@ -142,5 +188,161 @@ describe('OrderPage', () => {
 
     expect(await screen.findByText('Refund in progress')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Request refund' })).not.toBeInTheDocument();
+  });
+
+  describe('answers that arrive in the wrong order', () => {
+    it('keeps "Paid" when a read that started BEFORE the payment answers after it', async () => {
+      const pending = order();
+      const staleRead = deferredResponse();
+      const calls = stubFetch((call) => {
+        if (isPay(call)) return jsonResponse(201, { order: PAID, attempt: succeededAttempt });
+        return calls.filter(isGet).length === 1 ? jsonResponse(200, pending) : staleRead.promise;
+      });
+      renderOrderPage(pending.id);
+      const payButton = await screen.findByRole('button', { name: 'Pay (simulate success)' });
+
+      // A background read is on its way; the server answers it with "pending"...
+      returnToTab();
+      await waitFor(() => expect(calls.filter(isGet)).toHaveLength(2));
+      // ...the payment goes through...
+      await userEvent.click(payButton);
+      expect(await screen.findByRole('button', { name: 'Request refund' })).toBeInTheDocument();
+      // ...and only then the old read arrives.
+      staleRead.resolve(jsonResponse(200, pending));
+      await settle();
+
+      expect(screen.getByText(/^Paid on/)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^Pay/ })).not.toBeInTheDocument();
+    });
+
+    it('keeps "Paid" when a read that started DURING the payment answers after it', async () => {
+      const pending = order();
+      const payAnswer = deferredResponse();
+      const staleRead = deferredResponse();
+      const calls = stubFetch((call) => {
+        if (isPay(call)) return payAnswer.promise;
+        return calls.filter(isGet).length === 1 ? jsonResponse(200, pending) : staleRead.promise;
+      });
+      renderOrderPage(pending.id);
+
+      await userEvent.click(await screen.findByRole('button', { name: 'Pay (simulate success)' }));
+      returnToTab();
+      await waitFor(() => expect(calls.filter(isGet)).toHaveLength(2));
+      payAnswer.resolve(jsonResponse(201, { order: PAID, attempt: succeededAttempt }));
+      expect(await screen.findByRole('button', { name: 'Request refund' })).toBeInTheDocument();
+      staleRead.resolve(jsonResponse(200, pending));
+      await settle();
+
+      expect(screen.getByText(/^Paid on/)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /^Pay/ })).not.toBeInTheDocument();
+    });
+
+    it('keeps "Refund in progress" when an older read answers after the refund', async () => {
+      const staleRead = deferredResponse();
+      const calls = stubFetch((call) => {
+        if (call.path.endsWith('/refund')) return jsonResponse(202, REFUNDING);
+        const reads = calls.filter(isGet).length;
+        if (reads === 1) return jsonResponse(200, PAID);
+        // Later polls of the refunding order see the truth; only read 2 is stale.
+        return reads === 2 ? staleRead.promise : jsonResponse(200, REFUNDING);
+      });
+      renderOrderPage(PAID.id);
+      await userEvent.click(await screen.findByRole('button', { name: 'Request refund' }));
+
+      returnToTab();
+      await waitFor(() => expect(calls.filter(isGet)).toHaveLength(2));
+      await userEvent.click(screen.getByRole('button', { name: 'Yes, refund' }));
+      expect(await screen.findByText('Refund in progress')).toBeInTheDocument();
+      staleRead.resolve(jsonResponse(200, PAID));
+      await settle();
+
+      expect(screen.getByText('Refund in progress')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Request refund' })).not.toBeInTheDocument();
+    });
+  });
+
+  it('marks the order list, products and customer as outdated after a payment', async () => {
+    const client = createQueryClient();
+    const email = 'alice@example.test';
+    const others = [
+      queryKeys.orders(email, 1),
+      queryKeys.products(email),
+      queryKeys.customer(email),
+    ];
+    for (const key of others) client.setQueryData(key, {});
+    stubFetch((call) =>
+      isPay(call)
+        ? jsonResponse(201, { order: PAID, attempt: succeededAttempt })
+        : jsonResponse(200, order()),
+    );
+    renderOrderPage('order-1', client);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Pay (simulate success)' }));
+    await screen.findByRole('button', { name: 'Request refund' });
+
+    // Stock, coupon state and the list's statuses come from other requests: refetch on next use.
+    await waitFor(() =>
+      expect(others.map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([
+        true,
+        true,
+        true,
+      ]),
+    );
+  });
+
+  it('keeps the order and its buttons on screen when a later refresh fails', async () => {
+    // No automatic retries here, so the failed refresh is reported at once
+    // instead of after the 3 s of back-off the real client uses.
+    const client = createQueryClient();
+    client.setDefaultOptions({ queries: { retry: false } });
+    const calls = stubFetch(() =>
+      calls.filter(isGet).length === 1 ? jsonResponse(200, order()) : busy(),
+    );
+    renderOrderPage('order-1', client);
+    await screen.findByText('Awaiting payment');
+
+    returnToTab();
+
+    expect(await screen.findByText(/Could not refresh/)).toBeInTheDocument();
+    expect(screen.getByText('Awaiting payment')).toBeInTheDocument();
+    expect(screen.getByText('Desk Lamp')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Pay (simulate success)' })).toBeEnabled();
+  });
+
+  it('drops the error of a payment once the order shows that it went through', async () => {
+    const pending = order();
+    const reload = deferredResponse();
+    const calls = stubFetch((call) => {
+      // The payment was recorded, but its answer never arrived.
+      if (isPay(call)) return Promise.reject(new TypeError('Failed to fetch'));
+      return calls.filter(isGet).length === 1 ? jsonResponse(200, pending) : reload.promise;
+    });
+    renderOrderPage(pending.id);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Pay (simulate success)' }));
+    expect(await screen.findByText(/Could not reach the server/)).toBeInTheDocument();
+
+    reload.resolve(jsonResponse(200, PAID));
+
+    expect(await screen.findByText(/^Paid on/)).toBeInTheDocument();
+    expect(screen.queryByText(/Could not reach the server/)).not.toBeInTheDocument();
+  });
+
+  it('does not carry the error of one order over to another order', async () => {
+    const orderA = order({ id: 'order-a' });
+    const orderB = order({ id: 'order-b' });
+    stubFetch((call) => {
+      if (isPay(call)) return busy();
+      return jsonResponse(200, call.path.endsWith('/order-b') ? orderB : orderA);
+    });
+    renderOrderPage('order-a');
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Pay (simulate failure)' }));
+    expect(await screen.findByText(/busy/i)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('link', { name: 'Open order B' }));
+
+    expect(await screen.findByRole('heading', { name: 'Order order-b' })).toBeInTheDocument();
+    expect(screen.queryByText(/busy/i)).not.toBeInTheDocument();
   });
 });

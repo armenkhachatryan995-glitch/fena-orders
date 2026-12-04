@@ -6,7 +6,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createQueryClient } from '../api/hooks';
 import type { BasketItem } from '../api/types';
 import { SessionProvider } from '../lib/session';
-import { type RecordedCall, errorResponse, jsonResponse, stubFetch } from '../test/fetch';
+import {
+  type RecordedCall,
+  deferredResponse,
+  errorResponse,
+  jsonResponse,
+  returnToTab,
+  stubFetch,
+} from '../test/fetch';
 import { ALICE, PRODUCTS, order, quoteWithTotal } from '../test/fixtures';
 import { CheckoutPage } from './CheckoutPage';
 
@@ -230,6 +237,71 @@ describe('CheckoutPage', () => {
     expect(await screen.findByText(/basket is empty/i)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /shop/i })).toHaveAttribute('href', '/');
     expect(calls.filter(isQuote)).toHaveLength(0);
+  });
+
+  describe('a price that is not confirmed for the current basket', () => {
+    const serverError = () => errorResponse(500, 'INTERNAL_ERROR', 'Something went wrong');
+
+    it('says "Updating price…" and blocks ordering until the new quote is on screen', async () => {
+      const second = deferredResponse();
+      const calls = stubApi((call) =>
+        isQuote(call) && calls.filter(isQuote).length > 1 ? second.promise : undefined,
+      );
+      renderCheckout(LAMP);
+      const button = await placeOrderButton();
+      expect(screen.queryByText('Updating price…')).not.toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole('button', { name: 'Increase quantity of Desk Lamp' }));
+
+      // Debouncing: no new quote has even been asked for yet.
+      expect(calls.filter(isQuote)).toHaveLength(1);
+      expect(button).toBeDisabled();
+      expect(screen.getByText('Updating price…')).toBeInTheDocument();
+
+      // Asked for, not answered: the old total is still there, marked as old.
+      await waitFor(() => expect(calls.filter(isQuote)).toHaveLength(2));
+      expect(screen.getByText('£29.40')).toBeInTheDocument();
+      expect(button).toBeDisabled();
+      expect(screen.getByText('Updating price…')).toBeInTheDocument();
+
+      second.resolve(jsonResponse(200, quoteWithTotal(88200)));
+
+      expect(await screen.findByText('£882.00')).toBeInTheDocument();
+      await waitFor(() => expect(button).toBeEnabled());
+      expect(screen.queryByText('Updating price…')).not.toBeInTheDocument();
+    });
+
+    it('offers "Try again" when the quote failed, and recovers', async () => {
+      const calls = stubApi((call) =>
+        isQuote(call) && calls.filter(isQuote).length === 1 ? serverError() : undefined,
+      );
+      renderCheckout(LAMP);
+
+      await userEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+
+      expect(await screen.findByText('£29.40')).toBeInTheDocument();
+      await placeOrderButton();
+      expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+    });
+
+    it('keeps the last price, marked as possibly old, when refreshing it fails', async () => {
+      const calls = stubApi((call) =>
+        isQuote(call) && calls.filter(isQuote).length === 2 ? serverError() : undefined,
+      );
+      renderCheckout(LAMP);
+      const button = await placeOrderButton();
+
+      returnToTab();
+
+      expect(await screen.findByText(/may be out of date/)).toBeInTheDocument();
+      expect(screen.getByText('£29.40')).toBeInTheDocument();
+      // Not ordering against a price the server did not confirm.
+      expect(button).toBeDisabled();
+
+      await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      await waitFor(() => expect(button).toBeEnabled());
+      expect(screen.queryByText(/may be out of date/)).not.toBeInTheDocument();
+    });
   });
 
   describe('idempotency key across a reload', () => {

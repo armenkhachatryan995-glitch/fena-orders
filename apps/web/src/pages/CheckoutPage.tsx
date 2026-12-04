@@ -90,7 +90,7 @@ function Checkout({ customer }: { customer: Customer }) {
    * request that is no longer needed.
    */
   const quote = useQuery({
-    queryKey: ['quote', quotedRequest],
+    queryKey: queryKeys.quote(quotedRequest),
     queryFn: ({ signal }) => api.quote(quotedRequest, signal),
     enabled: quotedRequest.items.length > 0,
     // Keep the previous price on screen (dimmed) while the new one loads.
@@ -144,7 +144,7 @@ function Checkout({ customer }: { customer: Customer }) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.products(customer.email) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.customer(customer.email) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.ordersOf(customer.email) });
-      void queryClient.invalidateQueries({ queryKey: ['quote'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.allQuotes() });
     },
   });
 
@@ -171,6 +171,10 @@ function Checkout({ customer }: { customer: Customer }) {
   const placeError =
     place.isError && fingerprint(place.variables) === fingerprint(request) ? place.error : null;
   const quoteError = quotedRequest === request && quote.isError ? quote.error : null;
+  // In v5 a failed REFRESH keeps the last quote (`data`) next to the error.
+  // That price stays on screen, labelled as possibly old; ordering stays
+  // blocked (`quoteIsCurrent` needs `isSuccess`) until a refresh succeeds.
+  const quoteIsOutdated = quoteError !== null && quote.data !== undefined;
   const error = placeError ?? quoteError;
   const errorPlace = error ? placeOf(error) : null;
 
@@ -223,10 +227,23 @@ function Checkout({ customer }: { customer: Customer }) {
         <section className="card checkout-summary" aria-labelledby="checkout-summary">
           <h2 id="checkout-summary">Summary</h2>
           <PriceBreakdown
-            summary={quoteError ? undefined : quote.data}
+            summary={quote.data}
             updating={!quoteIsCurrent && !quoteError}
+            outdated={quoteIsOutdated}
           />
           {errorPlace === 'submit' && <InlineError error={error} />}
+          {quoteError && (
+            // Automatic retries are over (or the error was final): without this
+            // button the only way forward would be to change the basket.
+            <button
+              type="button"
+              className="button button-secondary button-block"
+              disabled={quote.isFetching}
+              onClick={() => void quote.refetch()}
+            >
+              Try again
+            </button>
+          )}
           <button
             type="button"
             className="button button-primary button-block"
