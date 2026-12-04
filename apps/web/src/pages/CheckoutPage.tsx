@@ -133,6 +133,8 @@ function Checkout({ customer }: { customer: Customer }) {
     return created;
   };
 
+  /** True from a submit until its answer: see `submit`. */
+  const submitting = useRef(false);
   const place = useMutation({
     mutationFn: (orderRequest: OrderRequest) => api.createOrder(orderRequest, keyFor(orderRequest)),
     onSuccess: (order) => {
@@ -146,6 +148,7 @@ function Checkout({ customer }: { customer: Customer }) {
     },
     // Success or failure, stock and coupon state may have changed on the server.
     onSettled: () => {
+      submitting.current = false;
       void queryClient.invalidateQueries({ queryKey: queryKeys.products(customer.email) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.customer(customer.email) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.ordersOf(customer.email) });
@@ -197,9 +200,12 @@ function Checkout({ customer }: { customer: Customer }) {
         : 'The price is being updated.';
 
   const submit = () => {
-    // The disabled button already stops a second click; and if two submits did
-    // get through, they would carry the same key and create one order.
-    if (!canPlace) return;
+    // The disabled button stops a second click only after React has rendered
+    // "pending", which is not immediate. `submitting` closes that gap, so a
+    // double click sends ONE request. (Had two got through, they would carry
+    // the same key and still create one order; this just avoids the noise.)
+    if (!canPlace || submitting.current) return;
+    submitting.current = true;
     place.mutate(request);
   };
 

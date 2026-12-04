@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -166,22 +166,26 @@ describe('CheckoutPage', () => {
     expect(keyOf(creates[1])).not.toBe(keyOf(creates[0]));
   });
 
-  it('cannot create two orders with a double click', async () => {
-    let finish: (response: Response) => void = () => undefined;
-    const calls = stubApi((call) =>
-      isCreate(call) ? new Promise<Response>((resolve) => (finish = resolve)) : undefined,
-    );
+  it('sends one request for a double click', async () => {
+    const answer = deferredResponse();
+    const calls = stubApi((call) => (isCreate(call) ? answer.promise : undefined));
     renderCheckout(LAMP);
 
     const button = await placeOrderButton();
-    await userEvent.click(button);
-    await userEvent.click(button);
+    // Two clicks with nothing in between: no await, so React has had no chance
+    // to re-render and disable the button before the second one. (Two awaited
+    // `userEvent.click`s would only prove that a disabled button ignores clicks.)
+    act(() => {
+      fireEvent.click(button);
+      fireEvent.click(button);
+    });
 
-    expect(screen.getByRole('button', { name: /Placing order/ })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: /Placing order/ })).toBeDisabled();
     expect(calls.filter(isCreate)).toHaveLength(1);
 
-    finish(jsonResponse(201, order({ id: 'order-789' })));
+    answer.resolve(jsonResponse(201, order({ id: 'order-789' })));
     expect(await screen.findByText('Order page order-789')).toBeInTheDocument();
+    expect(calls.filter(isCreate)).toHaveLength(1);
   });
 
   it('never lets a slow, older quote overwrite a newer one', async () => {

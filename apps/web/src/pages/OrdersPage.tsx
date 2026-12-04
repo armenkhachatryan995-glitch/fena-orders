@@ -1,4 +1,4 @@
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { useOrders } from '../api/hooks';
 import type { Customer } from '../api/types';
 import { ErrorBlock } from '../components/ErrorBlock';
@@ -25,6 +25,13 @@ function Orders({ customer }: { customer: Customer }) {
   const orders = useOrders(customer.email, page);
   const heading = usePageHeadingFocus();
 
+  // `?page=abc`, `?page=0`, `?page=1.5`: page 1 is shown, and the URL is
+  // corrected (without a history entry) so that it says what the page shows.
+  const rawPage = params.get('page');
+  if (rawPage !== null && rawPage !== String(page)) {
+    return <Navigate to={{ search: page > 1 ? `?page=${page}` : '' }} replace />;
+  }
+
   if (orders.isPending) return <p className="loading">Loading your orders…</p>;
   if (orders.isError) {
     return <ErrorBlock error={orders.error} onRetry={() => void orders.refetch()} />;
@@ -33,6 +40,15 @@ function Orders({ customer }: { customer: Customer }) {
   const { data, meta } = orders.data;
   // Counting pages from the server's totals; no money is involved.
   const pageCount = Math.max(1, Math.ceil(meta.total / meta.pageSize));
+
+  // A page beyond the last one (an old link, or orders that no longer fill
+  // that many pages) would be an empty table under "Page 99 of 2". Only the
+  // server knows the total, so this can be corrected only after its answer:
+  // go to the last page that exists. Not while the previous page is still
+  // shown as a placeholder: its `meta` belongs to another request.
+  if (!orders.isPlaceholderData && page > pageCount) {
+    return <Navigate to={{ search: `?page=${pageCount}` }} replace />;
+  }
 
   if (meta.total === 0) {
     return (

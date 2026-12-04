@@ -1,8 +1,8 @@
 import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createQueryClient, queryKeys } from '../api/hooks';
 import type { Order } from '../api/types';
 import {
@@ -366,5 +366,92 @@ describe('OrderPage', () => {
 
     expect(await screen.findByRole('heading', { name: 'Order order-b' })).toBeInTheDocument();
     expect(screen.queryByText(/busy/i)).not.toBeInTheDocument();
+  });
+
+  it('uses a NEW key when the outcome is changed after an unanswered payment', async () => {
+    const pending = order();
+    const calls = stubFetch((call) => (isPay(call) ? busy() : jsonResponse(200, pending)));
+    renderOrderPage(pending.id);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Pay (simulate failure)' }));
+    expect(await screen.findByText(/busy/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Pay (simulate success)' }));
+    await waitFor(() => expect(calls.filter(isPay)).toHaveLength(2));
+
+    const pays = calls.filter(isPay);
+    expect(pays.map((call) => call.body)).toEqual([{ outcome: 'fail' }, { outcome: 'succeed' }]);
+    // A different body under the old key would be refused (IDEMPOTENCY_KEY_REUSED):
+    // it is a different attempt and gets its own key.
+    expect(keyOf(pays[1])).toBeTruthy();
+    expect(keyOf(pays[1])).not.toBe(keyOf(pays[0]));
+  });
+
+  it('shows the message of 409 ORDER_EXPIRED, then the buttons go once the order is reloaded', async () => {
+    const pending = order();
+    const expired = order({
+      status: 'cancelled',
+      paymentStatus: 'expired',
+      secondsUntilExpiry: 0,
+      availableActions: [],
+    });
+    const reload = deferredResponse();
+    const calls = stubFetch((call) => {
+      if (isPay(call)) return errorResponse(409, 'ORDER_EXPIRED', 'This order has expired');
+      return calls.filter(isGet).length === 1 ? jsonResponse(200, pending) : reload.promise;
+    });
+    renderOrderPage(pending.id);
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Pay (simulate success)' }));
+
+    expect(await screen.findByText('This order has expired')).toBeInTheDocument();
+    // The failed payment makes the page ask for the order again.
+    await waitFor(() => expect(calls.filter(isGet)).toHaveLength(2));
+
+    reload.resolve(jsonResponse(200, expired));
+
+    expect(await screen.findByText(/was not paid in time/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Pay/ })).not.toBeInTheDocument();
+    expect(screen.getByText('There are no actions for this order.')).toBeInTheDocument();
+  });
+
+  describe('with the clock under control', () => {
+    // `shouldAdvanceTime` keeps Testing Library's own waiting working; the
+    // tests jump ahead with `advance`.
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+    it('asks the server again when the countdown reaches zero', async () => {
+      const calls = stubFetch(() => jsonResponse(200, order({ secondsUntilExpiry: 2 })));
+      renderOrderPage('order-1');
+      await screen.findByRole('timer');
+      expect(calls).toHaveLength(1);
+
+      // Not yet zero, and the 3 s poll is not due either.
+      await advance(1_500);
+      expect(calls).toHaveLength(1);
+
+      await advance(600);
+      expect(calls).toHaveLength(2);
+    });
+
+    it('polls while the order can still change and stops once its state is final', async () => {
+      const calls = stubFetch(() => jsonResponse(200, calls.length === 1 ? order() : PAID));
+      renderOrderPage('order-1');
+      await screen.findByText('Awaiting payment');
+      expect(calls).toHaveLength(1);
+
+      await advance(3_000);
+      expect(calls).toHaveLength(2);
+      expect(await screen.findByText(/^Paid on/)).toBeInTheDocument();
+
+      // Paid and the email is sent: nothing changes any more without a click.
+      await advance(30_000);
+      expect(calls).toHaveLength(2);
+    });
   });
 });
