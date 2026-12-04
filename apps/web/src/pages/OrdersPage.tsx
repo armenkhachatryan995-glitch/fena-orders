@@ -4,6 +4,7 @@ import type { Customer } from '../api/types';
 import { ErrorBlock } from '../components/ErrorBlock';
 import { RequireCustomer } from '../components/RequireCustomer';
 import { OrderStatusBadge, PaymentStatusBadge } from '../components/StatusBadge';
+import { usePageHeadingFocus } from '../hooks/usePageHeadingFocus';
 import { formatDateTime } from '../lib/dates';
 import { shortId } from '../lib/labels';
 import { formatMoney } from '../lib/money';
@@ -22,6 +23,7 @@ function Orders({ customer }: { customer: Customer }) {
   const [params, setParams] = useSearchParams();
   const page = pageFrom(params);
   const orders = useOrders(customer.email, page);
+  const heading = usePageHeadingFocus();
 
   if (orders.isPending) return <p className="loading">Loading your orders…</p>;
   if (orders.isError) {
@@ -35,7 +37,9 @@ function Orders({ customer }: { customer: Customer }) {
   if (meta.total === 0) {
     return (
       <div className="empty">
-        <h1>No orders yet</h1>
+        <h1 ref={heading} tabIndex={-1}>
+          No orders yet
+        </h1>
         <p>Orders you place will be listed here.</p>
         <Link className="button button-primary" to="/">
           Go to the shop
@@ -48,7 +52,9 @@ function Orders({ customer }: { customer: Customer }) {
     <>
       <div className="page-header">
         <div>
-          <h1>My orders</h1>
+          <h1 ref={heading} tabIndex={-1}>
+            My orders
+          </h1>
           <p>
             {meta.total} {meta.total === 1 ? 'order' : 'orders'} for {customer.name}
           </p>

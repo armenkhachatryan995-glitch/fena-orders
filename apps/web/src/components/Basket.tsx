@@ -1,4 +1,5 @@
 import type { Currency } from '@fena/shared';
+import { useEffect, useRef } from 'react';
 import type { BasketItem, PricedLine, Product } from '../api/types';
 import { formatMoney } from '../lib/money';
 import { maxQuantity } from '../lib/products';
@@ -15,6 +16,8 @@ interface Props {
   pricedLines?: PricedLine[];
   /** A message per product, for example "Only 1 available". */
   lineErrors?: Record<string, string>;
+  /** The last line was removed from here: the page decides where focus goes (see useEmptiedFocus). */
+  onEmptied?: () => void;
 }
 
 /**
@@ -29,9 +32,35 @@ export function Basket({
   onQuantityChange,
   pricedLines,
   lineErrors = {},
+  onEmptied,
 }: Props) {
+  /**
+   * Removing a line removes the button that had focus, and the browser then
+   * drops focus to <body>: a keyboard user would start again from the top of
+   * the page. Instead focus moves to the line that takes the removed one's
+   * place (the next line, or the previous one for the last line). The line
+   * itself, not one of its buttons: a second Enter must not change anything.
+   */
+  const list = useRef<HTMLUListElement>(null);
+  const lineToFocus = useRef<number | null>(null);
+  useEffect(() => {
+    if (lineToFocus.current === null) return;
+    const line = list.current?.children[lineToFocus.current];
+    if (line instanceof HTMLElement) line.focus();
+    lineToFocus.current = null;
+  }, [items]);
+
+  const change = (productId: string, quantity: number) => {
+    if (quantity === 0) {
+      const index = items.findIndex((item) => item.productId === productId);
+      if (items.length > 1) lineToFocus.current = Math.min(index, items.length - 2);
+      else onEmptied?.();
+    }
+    onQuantityChange(productId, quantity);
+  };
+
   return (
-    <ul className="lines">
+    <ul className="lines" ref={list}>
       {items.map((item) => {
         const product = products.find((candidate) => candidate.id === item.productId);
         const priced = pricedLines?.find((line) => line.productId === item.productId);
@@ -39,7 +68,7 @@ export function Basket({
         const error = lineErrors[item.productId];
 
         return (
-          <li key={item.productId} className="line">
+          <li key={item.productId} className="line" tabIndex={-1}>
             <div className="line-main">
               <p className="line-name">{name}</p>
               <p className="muted small numeric">
@@ -58,13 +87,13 @@ export function Basket({
                 productName={name}
                 quantity={item.quantity}
                 max={product ? maxQuantity(product) : MAX_QUANTITY}
-                onChange={(quantity) => onQuantityChange(item.productId, quantity)}
+                onChange={(quantity) => change(item.productId, quantity)}
               />
               <button
                 type="button"
                 className="button button-quiet"
                 aria-label={`Remove ${name} from basket`}
-                onClick={() => onQuantityChange(item.productId, 0)}
+                onClick={() => change(item.productId, 0)}
               >
                 Remove
               </button>

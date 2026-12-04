@@ -190,6 +190,28 @@ describe('OrderPage', () => {
     expect(screen.queryByRole('button', { name: 'Request refund' })).not.toBeInTheDocument();
   });
 
+  it('announces the status through one live region that the countdown is not part of', async () => {
+    const pending = order();
+    stubFetch((call) =>
+      isPay(call)
+        ? jsonResponse(201, { order: PAID, attempt: succeededAttempt })
+        : jsonResponse(200, pending),
+    );
+    renderOrderPage(pending.id);
+
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent('Time left to pay');
+    // A countdown inside a live region would be read out every second.
+    expect(status).not.toContainElement(screen.getByRole('timer'));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Pay (simulate success)' }));
+
+    // The SAME element now holds the new message: that is what gets announced.
+    await waitFor(() => expect(status).toHaveTextContent(/^Paid on/));
+    expect(screen.getAllByRole('status')).toEqual([status]);
+    expect(screen.queryByRole('timer')).not.toBeInTheDocument();
+  });
+
   describe('answers that arrive in the wrong order', () => {
     it('keeps "Paid" when a read that started BEFORE the payment answers after it', async () => {
       const pending = order();

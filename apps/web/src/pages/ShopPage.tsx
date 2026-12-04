@@ -6,6 +6,8 @@ import { ErrorBlock } from '../components/ErrorBlock';
 import { ProductCard } from '../components/ProductCard';
 import { RequireCustomer } from '../components/RequireCustomer';
 import { useBasket } from '../hooks/useBasket';
+import { useEmptiedFocus } from '../hooks/useEmptiedFocus';
+import { usePageHeadingFocus } from '../hooks/usePageHeadingFocus';
 import { COUNTRY_NAMES } from '../lib/labels';
 import { formatVatRate } from '../lib/money';
 
@@ -16,12 +18,16 @@ export function ShopPage() {
 function Shop({ customer }: { customer: Customer }) {
   const products = useProducts(customer.email);
   const basket = useBasket(customer.email);
+  const heading = usePageHeadingFocus();
+  const emptied = useEmptiedFocus();
 
   return (
     <>
       <div className="page-header">
         <div>
-          <h1>Shop</h1>
+          <h1 ref={heading} tabIndex={-1}>
+            Shop
+          </h1>
           <p>
             Hello {customer.name}. Delivery to {COUNTRY_NAMES[customer.deliveryCountry]}, prices in{' '}
             {customer.orderCurrency}, VAT {formatVatRate(customer.vatRateBps)} added at checkout.
@@ -50,7 +56,9 @@ function Shop({ customer }: { customer: Customer }) {
           <aside className="card shop-basket" aria-labelledby="basket-heading">
             <h2 id="basket-heading">Basket</h2>
             {basket.items.length === 0 ? (
-              <p className="muted">Your basket is empty. Add a product to start an order.</p>
+              <p className="muted" ref={emptied.ref} tabIndex={-1}>
+                Your basket is empty. Add a product to start an order.
+              </p>
             ) : (
               <div className="stack">
                 <Basket
@@ -58,6 +66,7 @@ function Shop({ customer }: { customer: Customer }) {
                   products={products.data.products}
                   currency={products.data.currency}
                   onQuantityChange={basket.setQuantity}
+                  onEmptied={emptied.onEmptied}
                 />
                 <p className="muted small">Discount, VAT and the total are shown at checkout.</p>
                 <Link className="button button-primary button-block" to="/checkout">

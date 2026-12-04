@@ -239,6 +239,32 @@ describe('CheckoutPage', () => {
     expect(calls.filter(isQuote)).toHaveLength(0);
   });
 
+  it('tells assistive technology why "Place order" is disabled', async () => {
+    const second = deferredResponse();
+    const calls = stubApi((call) =>
+      isQuote(call) && calls.filter(isQuote).length > 1 ? second.promise : undefined,
+    );
+    renderCheckout(LAMP);
+    const button = await placeOrderButton();
+    expect(button).not.toHaveAccessibleDescription();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Increase quantity of Desk Lamp' }));
+
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(/price is being updated/i);
+  });
+
+  it('moves focus to the "basket is empty" heading when the last line is removed', async () => {
+    stubApi(() => undefined);
+    renderCheckout([{ productId: 'prod_desk_lamp', quantity: 1 }]);
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Decrease quantity of Desk Lamp' }),
+    );
+
+    expect(screen.getByRole('heading', { name: 'Your basket is empty' })).toHaveFocus();
+  });
+
   describe('a price that is not confirmed for the current basket', () => {
     const serverError = () => errorResponse(500, 'INTERNAL_ERROR', 'Something went wrong');
 

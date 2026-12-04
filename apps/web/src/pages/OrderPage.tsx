@@ -8,6 +8,7 @@ import { OrderActions } from '../components/OrderActions';
 import { PaymentAttempts } from '../components/PaymentAttempts';
 import { PriceBreakdown } from '../components/PriceBreakdown';
 import { Badge, OrderStatusBadge, PaymentStatusBadge } from '../components/StatusBadge';
+import { usePageHeadingFocus } from '../hooks/usePageHeadingFocus';
 import { formatDateTime } from '../lib/dates';
 import { EMAIL_STATUS, shortId } from '../lib/labels';
 import { formatMoney } from '../lib/money';
@@ -24,6 +25,7 @@ function OrderDetails({ id }: { id: string }) {
   const order = useOrder(id);
   const pay = usePayOrder(id);
   const refund = useRefundOrder(id);
+  const heading = usePageHeadingFocus();
 
   // Branch on the DATA, not on `isError`: a failed background refresh sets
   // `isError` while the last good order is still there. Only having no order
@@ -66,7 +68,7 @@ function OrderDetails({ id }: { id: string }) {
     <>
       <div className="page-header">
         <div>
-          <h1>
+          <h1 ref={heading} tabIndex={-1}>
             Order <span className="numeric">{shortId(data.id)}</span>
           </h1>
           <p>
@@ -203,50 +205,63 @@ interface StatusMessageProps {
   onElapsed: () => void;
 }
 
-/** One sentence on where the order stands. Always present, so polling never moves the layout. */
+type Notice = '' | 'notice-info' | 'notice-success' | 'notice-warning';
+
+/** The sentence for an order that can no longer (or not yet again) be paid. */
+function statusText(order: Order): { tone: Notice; text: string } {
+  switch (order.paymentStatus) {
+    case 'pending':
+      // Past the deadline, but the expiry job has not marked it yet. The page keeps polling.
+      return { tone: 'notice-warning', text: 'Expired, updating…' };
+    case 'paid':
+      return {
+        tone: 'notice-success',
+        text: `Paid${order.paidAt ? ` on ${formatDateTime(order.paidAt)}` : ''}. Thank you.`,
+      };
+    case 'expired':
+      return {
+        tone: '',
+        text: 'This order was not paid in time and has been cancelled. Nothing was charged.',
+      };
+    case 'refund_pending':
+      return {
+        tone: 'notice-warning',
+        text: 'Your refund is being processed. This page updates by itself.',
+      };
+    case 'refunded':
+      return { tone: '', text: 'The full amount was refunded and the order is cancelled.' };
+  }
+}
+
+/**
+ * One sentence on where the order stands. Always present, so polling never
+ * moves the layout.
+ *
+ * The sentence sits in ONE `role="status"` element that stays in the page
+ * while its text changes: that is what makes a screen reader announce "Paid"
+ * or "refund is being processed" when a poll brings it, without moving focus.
+ * (A live region that is replaced together with its text is often not
+ * announced at all.) The countdown is deliberately NOT inside it: it changes
+ * every second and would be read out every second.
+ */
 function StatusMessage({ order, syncedAt, onElapsed }: StatusMessageProps) {
-  if (order.availableActions.includes('pay')) {
-    return (
-      <p className="notice notice-info status-message">
-        <span>Time left to pay</span>
+  const payable = order.availableActions.includes('pay');
+  const { tone, text } = payable
+    ? { tone: 'notice-info' as const, text: 'Time left to pay' }
+    : statusText(order);
+
+  return (
+    <div className={`notice ${tone} status-message`}>
+      <span role="status">{text}</span>
+      {payable && (
         <ExpiryCountdown
           seconds={order.secondsUntilExpiry}
           syncedAt={syncedAt}
           onElapsed={onElapsed}
         />
-      </p>
-    );
-  }
-
-  switch (order.paymentStatus) {
-    case 'pending':
-      // Past the deadline, but the expiry job has not marked it yet. The page keeps polling.
-      return <p className="notice notice-warning status-message">Expired, updating…</p>;
-    case 'paid':
-      return (
-        <p className="notice notice-success status-message">
-          Paid{order.paidAt && ` on ${formatDateTime(order.paidAt)}`}. Thank you.
-        </p>
-      );
-    case 'expired':
-      return (
-        <p className="notice status-message">
-          This order was not paid in time and has been cancelled. Nothing was charged.
-        </p>
-      );
-    case 'refund_pending':
-      return (
-        <p className="notice notice-warning status-message">
-          Your refund is being processed. This page updates by itself.
-        </p>
-      );
-    case 'refunded':
-      return (
-        <p className="notice status-message">
-          The full amount was refunded and the order is cancelled.
-        </p>
-      );
-  }
+      )}
+    </div>
+  );
 }
 
 function EmailState({ order }: { order: Order }) {

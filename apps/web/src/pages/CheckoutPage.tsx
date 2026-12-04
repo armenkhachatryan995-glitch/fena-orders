@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ApiError, api, hasCode } from '../api/client';
 import { queryKeys, useProducts } from '../api/hooks';
@@ -11,6 +11,8 @@ import { PriceBreakdown } from '../components/PriceBreakdown';
 import { RequireCustomer } from '../components/RequireCustomer';
 import { useBasket } from '../hooks/useBasket';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
+import { useEmptiedFocus } from '../hooks/useEmptiedFocus';
+import { usePageHeadingFocus } from '../hooks/usePageHeadingFocus';
 import {
   MAX_ORDER_KEYS,
   type OrderKeyEntry,
@@ -73,6 +75,9 @@ function Checkout({ customer }: { customer: Customer }) {
   const products = useProducts(customer.email);
   const basket = useBasket(customer.email);
   const [couponCode, setCouponCode] = useState<string | null>(null);
+  const heading = usePageHeadingFocus();
+  const emptied = useEmptiedFocus();
+  const blockedReasonId = useId();
 
   // What would be ordered right now.
   const request = useMemo<OrderRequest>(
@@ -151,7 +156,9 @@ function Checkout({ customer }: { customer: Customer }) {
   if (basket.items.length === 0 && !place.isSuccess) {
     return (
       <div className="empty">
-        <h1>Your basket is empty</h1>
+        <h1 ref={emptied.ref} tabIndex={-1}>
+          Your basket is empty
+        </h1>
         <p>Add a product before checking out.</p>
         <Link className="button button-primary" to="/">
           Go to the shop
@@ -178,6 +185,17 @@ function Checkout({ customer }: { customer: Customer }) {
   const error = placeError ?? quoteError;
   const errorPlace = error ? placeOf(error) : null;
 
+  // A disabled button gives no reason by itself. The same facts are visible on
+  // the page ("Updating price…", the error); this sentence ties them to the
+  // button for a screen reader via aria-describedby.
+  const blockedReason = canPlace
+    ? null
+    : place.isPending
+      ? 'Your order is being placed.'
+      : quoteError
+        ? 'The price could not be confirmed. Try again or change the basket.'
+        : 'The price is being updated.';
+
   const submit = () => {
     // The disabled button already stops a second click; and if two submits did
     // get through, they would carry the same key and create one order.
@@ -188,7 +206,9 @@ function Checkout({ customer }: { customer: Customer }) {
   return (
     <>
       <div className="page-header">
-        <h1>Checkout</h1>
+        <h1 ref={heading} tabIndex={-1}>
+          Checkout
+        </h1>
         <Link to="/">Back to the shop</Link>
       </div>
 
@@ -208,6 +228,7 @@ function Checkout({ customer }: { customer: Customer }) {
                 onQuantityChange={basket.setQuantity}
                 pricedLines={quoteIsCurrent ? quote.data.lines : []}
                 lineErrors={stockMessages(error)}
+                onEmptied={emptied.onEmptied}
               />
             )}
             {errorPlace === 'basket' && <InlineError error={error} />}
@@ -248,10 +269,16 @@ function Checkout({ customer }: { customer: Customer }) {
             type="button"
             className="button button-primary button-block"
             disabled={!canPlace}
+            aria-describedby={blockedReason ? blockedReasonId : undefined}
             onClick={submit}
           >
             {place.isPending ? 'Placing order…' : 'Place order'}
           </button>
+          {blockedReason && (
+            <span id={blockedReasonId} className="visually-hidden">
+              {blockedReason}
+            </span>
+          )}
           <p className="muted small">
             The order is held for 10 minutes while it waits for payment.
           </p>
