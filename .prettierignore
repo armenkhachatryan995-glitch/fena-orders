@@ -4,3 +4,5 @@ coverage
 package-lock.json
 apps/api/prisma/migrations
 docs/plans
+playwright-report
+test-results
