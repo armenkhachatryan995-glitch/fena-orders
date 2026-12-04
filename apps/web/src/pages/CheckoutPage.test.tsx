@@ -13,16 +13,21 @@ import { CheckoutPage } from './CheckoutPage';
 afterEach(() => vi.unstubAllGlobals());
 
 const BASKET_KEY = `fena.basket.${ALICE.email}`;
+const ORDER_KEYS_KEY = `fena.orderKeys.${ALICE.email}`;
 
 function OrderPageStub() {
   return <h1>Order page {useParams().id}</h1>;
 }
 
-/** Opens /checkout as Alice with this basket already in the session. */
-function renderCheckout(basket: BasketItem[]) {
+/**
+ * Opens /checkout as Alice with this basket already in the session. Without a
+ * basket the session is left as it is: that is a reload of the page (new
+ * component, new query cache, same sessionStorage).
+ */
+function renderCheckout(basket?: BasketItem[]) {
   window.sessionStorage.setItem('fena.email', JSON.stringify(ALICE.email));
-  window.sessionStorage.setItem(BASKET_KEY, JSON.stringify(basket));
-  render(
+  if (basket) window.sessionStorage.setItem(BASKET_KEY, JSON.stringify(basket));
+  return render(
     <QueryClientProvider client={createQueryClient()}>
       <SessionProvider>
         <MemoryRouter
@@ -225,5 +230,76 @@ describe('CheckoutPage', () => {
     expect(await screen.findByText(/basket is empty/i)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /shop/i })).toHaveAttribute('href', '/');
     expect(calls.filter(isQuote)).toHaveLength(0);
+  });
+
+  describe('idempotency key across a reload', () => {
+    const busy = () => errorResponse(503, 'SERVICE_BUSY', 'The service is busy, please try again');
+
+    /** First create fails with `failure`, the page is reloaded, the next create succeeds. */
+    async function failThenReload(failure: () => Response | Promise<Response>) {
+      let attempts = 0;
+      const calls = stubApi((call) => {
+        if (!isCreate(call)) return undefined;
+        attempts += 1;
+        return attempts === 1 ? failure() : jsonResponse(201, order({ id: 'order-777' }));
+      });
+      const first = renderCheckout(LAMP);
+      await userEvent.click(await placeOrderButton());
+      await screen.findByRole('alert');
+
+      // The answer was lost; the server may have created the order. Reload.
+      first.unmount();
+      renderCheckout();
+      return calls;
+    }
+
+    it('sends the SAME key again after a 503 and a reload', async () => {
+      const calls = await failThenReload(busy);
+
+      await userEvent.click(await placeOrderButton());
+      expect(await screen.findByText('Order page order-777')).toBeInTheDocument();
+
+      const creates = calls.filter(isCreate);
+      expect(creates).toHaveLength(2);
+      expect(keyOf(creates[0])).toBeTruthy();
+      expect(keyOf(creates[1])).toBe(keyOf(creates[0]));
+    });
+
+    it('sends the SAME key again after a network error and a reload', async () => {
+      const calls = await failThenReload(() => Promise.reject(new TypeError('Failed to fetch')));
+
+      await userEvent.click(await placeOrderButton());
+      expect(await screen.findByText('Order page order-777')).toBeInTheDocument();
+
+      const creates = calls.filter(isCreate);
+      expect(keyOf(creates[0])).toBeTruthy();
+      expect(keyOf(creates[1])).toBe(keyOf(creates[0]));
+    });
+
+    it('uses a NEW key after the reload when the basket was changed', async () => {
+      const calls = await failThenReload(busy);
+
+      await userEvent.click(
+        await screen.findByRole('button', { name: 'Decrease quantity of Desk Lamp' }),
+      );
+      await userEvent.click(await placeOrderButton());
+      expect(await screen.findByText('Order page order-777')).toBeInTheDocument();
+
+      const creates = calls.filter(isCreate);
+      expect(keyOf(creates[1])).toBeTruthy();
+      expect(keyOf(creates[1])).not.toBe(keyOf(creates[0]));
+    });
+
+    it('forgets the stored keys once the order is created', async () => {
+      const calls = await failThenReload(busy);
+      expect(window.sessionStorage.getItem(ORDER_KEYS_KEY)).toContain(
+        keyOf(calls.find(isCreate)) ?? 'no key sent',
+      );
+
+      await userEvent.click(await placeOrderButton());
+      expect(await screen.findByText('Order page order-777')).toBeInTheDocument();
+
+      expect(window.sessionStorage.getItem(ORDER_KEYS_KEY)).toBeNull();
+    });
   });
 });

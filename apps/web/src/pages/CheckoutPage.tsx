@@ -11,6 +11,13 @@ import { PriceBreakdown } from '../components/PriceBreakdown';
 import { RequireCustomer } from '../components/RequireCustomer';
 import { useBasket } from '../hooks/useBasket';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
+import {
+  MAX_ORDER_KEYS,
+  type OrderKeyEntry,
+  forgetOrderKeys,
+  loadOrderKeys,
+  saveOrderKeys,
+} from '../lib/orderKeys';
 
 const QUOTE_DEBOUNCE_MS = 300;
 
@@ -92,24 +99,32 @@ function Checkout({ customer }: { customer: Customer }) {
 
   /**
    * IDEMPOTENCY KEY RULE: one key per distinct order request, for as long as
-   * this page is open.
+   * that request can still be waiting for its answer.
    * - Same basket and coupon submitted again (double click, network error,
    *   503, lost response): the SAME key, so the server returns the order it
    *   already created instead of creating a second one.
    * - Basket or coupon changed: a NEW key. It is a different order, and the
    *   server rejects an old key that arrives with a different body
    *   (409 IDEMPOTENCY_KEY_REUSED).
-   * A Map (not a single value) so that changing the basket and changing it
-   * back still finds the key of the first attempt. After a successful order
-   * the page is left, so a later checkout starts with fresh keys.
+   *
+   * The keys are kept in sessionStorage next to the basket, not only in
+   * memory: the basket survives a reload, so its key must too. Otherwise
+   * "order created, answer lost, reload, Place order" would send the same
+   * basket under a new key and create a second order.
+   *
+   * A short list (not a single value) so that changing the basket and changing
+   * it back still finds the key of the first attempt. The ref is the working
+   * copy, so the rule still holds on this page when storage is unavailable.
    */
-  const keys = useRef(new Map<string, string>());
+  const keys = useRef<OrderKeyEntry[] | null>(null);
   const keyFor = (orderRequest: OrderRequest): string => {
+    keys.current ??= loadOrderKeys(customer.email);
     const id = fingerprint(orderRequest);
-    const existing = keys.current.get(id);
-    if (existing) return existing;
+    const existing = keys.current.find(([known]) => known === id);
+    if (existing) return existing[1];
     const created = crypto.randomUUID();
-    keys.current.set(id, created);
+    keys.current = [...keys.current, [id, created] satisfies OrderKeyEntry].slice(-MAX_ORDER_KEYS);
+    saveOrderKeys(customer.email, keys.current);
     return created;
   };
 
@@ -118,6 +133,9 @@ function Checkout({ customer }: { customer: Customer }) {
     onSuccess: (order) => {
       queryClient.setQueryData(queryKeys.order(order.id), order);
       basket.clear();
+      // The order exists and the basket is spent: the next checkout is a new
+      // order and must start with new keys.
+      forgetOrderKeys(customer.email);
       // `replace`: Back from the order must not return to a spent checkout.
       navigate(`/orders/${order.id}`, { replace: true });
     },
