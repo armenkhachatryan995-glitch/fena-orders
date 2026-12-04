@@ -59,7 +59,7 @@ export class ExpirySweep implements OnApplicationBootstrap, OnModuleDestroy {
     let expired = 0;
     for (const { id } of overdue) {
       try {
-        if ((await this.expiry.expireOrder(id)) === 'expired') expired++;
+        if ((await this.expiry.expireOrder(id)).outcome === 'expired') expired++;
       } catch (error) {
         // One bad order must not keep the others pending; the next sweep retries it.
         this.logger.error(`Order ${id} could not be expired`, asStack(error));

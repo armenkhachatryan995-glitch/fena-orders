@@ -1,6 +1,6 @@
-import type { INestApplication } from '@nestjs/common';
+import { type INestApplication, Logger } from '@nestjs/common';
 import type { TestingModule } from '@nestjs/testing';
-import type { Job } from 'bullmq';
+import { DelayedError, type Job } from 'bullmq';
 import request from 'supertest';
 import { ENV } from '../src/config/config.module';
 import { loadEnv } from '../src/config/env';
@@ -10,7 +10,8 @@ import { ExpirySweep } from '../src/expiry/expiry.sweep';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { QUEUE } from '../src/queues/queue-names';
 import { createTestApp } from './helpers/app';
-import { closeDb, db, resetDb } from './helpers/db';
+import { restoreAppClock, shiftAppClock } from './helpers/clock';
+import { closeDb, db, dbNow, resetDb } from './helpers/db';
 import { setDeadline, stockOf } from './helpers/orders';
 import {
   closeQueues,
@@ -50,6 +51,7 @@ describe('order expiry', () => {
   });
 
   afterEach(() => {
+    restoreAppClock();
     jest.restoreAllMocks();
   });
 
@@ -111,7 +113,7 @@ describe('order expiry', () => {
       expect(await stock()).toEqual(reserved(1));
       expect((await coupon()).reservedByOrderId).toBe(orderId);
 
-      await expect(expiry.expireOrder(orderId)).resolves.toBe('expired');
+      await expect(expiry.expireOrder(orderId)).resolves.toEqual({ outcome: 'expired' });
 
       expect(await order(orderId)).toMatchObject({
         paymentStatus: 'expired',
@@ -135,8 +137,8 @@ describe('order expiry', () => {
     it('does nothing the second time', async () => {
       const orderId = await placeOverdue();
 
-      await expect(expiry.expireOrder(orderId)).resolves.toBe('expired');
-      await expect(expiry.expireOrder(orderId)).resolves.toBe('not_pending');
+      await expect(expiry.expireOrder(orderId)).resolves.toEqual({ outcome: 'expired' });
+      await expect(expiry.expireOrder(orderId)).resolves.toEqual({ outcome: 'not_pending' });
 
       expect(await stock()).toEqual(reserved(0));
       expect((await alice()).abandonedOrdersCount).toBe(1);
@@ -147,7 +149,7 @@ describe('order expiry', () => {
       await pay(orderId);
       await setDeadline(orderId, -1_000);
 
-      await expect(expiry.expireOrder(orderId)).resolves.toBe('not_pending');
+      await expect(expiry.expireOrder(orderId)).resolves.toEqual({ outcome: 'not_pending' });
 
       expect(await order(orderId)).toMatchObject({ paymentStatus: 'paid', status: 'confirmed' });
       expect(await stock()).toEqual(reserved(1));
@@ -158,7 +160,13 @@ describe('order expiry', () => {
     it('does nothing to a pending order that is not due yet', async () => {
       const orderId = await place();
 
-      await expect(expiry.expireOrder(orderId)).resolves.toBe('not_due');
+      const result = await expiry.expireOrder(orderId);
+
+      // Not due, and how long until it is: the full window, on the database clock.
+      expect(result).toEqual({ outcome: 'not_due', remainingMs: expect.any(Number) });
+      const { remainingMs } = result as { remainingMs: number };
+      expect(remainingMs).toBeGreaterThan(590_000);
+      expect(remainingMs).toBeLessThanOrEqual(600_000);
 
       expect(await order(orderId)).toMatchObject({ paymentStatus: 'pending', status: 'open' });
       expect(await stock()).toEqual(reserved(1));
@@ -167,9 +175,9 @@ describe('order expiry', () => {
     });
 
     it('reports an order that does not exist', async () => {
-      await expect(expiry.expireOrder('00000000-0000-4000-8000-000000000000')).resolves.toBe(
-        'not_found',
-      );
+      await expect(expiry.expireOrder('00000000-0000-4000-8000-000000000000')).resolves.toEqual({
+        outcome: 'not_found',
+      });
     });
 
     it('changes nothing when a step after the status change fails', async () => {
@@ -187,7 +195,7 @@ describe('order expiry', () => {
       expect(await stock()).toEqual(reserved(1));
       expect((await coupon()).reservedByOrderId).toBe(orderId);
       // And it can still expire once the fault is gone.
-      await expect(expiry.expireOrder(orderId)).resolves.toBe('expired');
+      await expect(expiry.expireOrder(orderId)).resolves.toEqual({ outcome: 'expired' });
     });
   });
 
@@ -202,13 +210,25 @@ describe('order expiry', () => {
       expect((await order(orderId)).paymentStatus).toBe('expired');
     });
 
-    it('fails, so that BullMQ retries it, when the job fires before the deadline', async () => {
+    it('puts itself back to sleep for the time left when it fires before the deadline', async () => {
       const orderId = await place();
+      await setDeadline(orderId, 60_000);
+      const moveToDelayed = jest.fn().mockResolvedValue(undefined);
+      const job = { data: { orderId }, moveToDelayed } as unknown as Job<{ orderId: string }>;
+      // An hour of skew must not matter: the time left is a duration measured
+      // on the database clock, added to this process's own "now".
+      shiftAppClock(3_600_000);
 
-      await expect(worker.get(ExpiryProcessor).process(jobFor(orderId))).rejects.toThrow(
-        /not due/i,
+      // DelayedError tells BullMQ the job was moved, not finished and not failed.
+      await expect(worker.get(ExpiryProcessor).process(job, 'lock-token')).rejects.toBeInstanceOf(
+        DelayedError,
       );
 
+      expect(moveToDelayed).toHaveBeenCalledTimes(1);
+      const [wakeAt, token] = moveToDelayed.mock.calls[0] as [number, string];
+      expect(token).toBe('lock-token');
+      expect(wakeAt - Date.now()).toBeGreaterThan(50_000);
+      expect(wakeAt - Date.now()).toBeLessThanOrEqual(61_000);
       expect((await order(orderId)).paymentStatus).toBe('pending');
     });
 
@@ -337,30 +357,65 @@ describe('order expiry', () => {
       }
     });
 
-    it('retries a job that fired early until the order is due', async () => {
+    it('re-delays a job that fired early instead of spending its retries', async () => {
       const orderId = await place();
-      await setDeadline(orderId, 700);
+      await setDeadline(orderId, 2_500);
+      // The relay takes the delay from the event, so this job fires at once,
+      // 2.5 s before the database agrees that the order is due. Everything
+      // else is the production route: its job id, attempts and backoff.
+      await db.outboxEvent.updateMany({
+        where: { type: 'order.created' },
+        data: { payload: { orderId, expiresAt: (await dbNow()).toISOString() } },
+      });
       const started = await createTestWorker({ start: true });
       try {
-        // Fires at once, although the order is not due for another 700 ms.
-        await testQueues()[QUEUE.orderExpiry].add(
-          'expire-order',
-          { orderId },
-          { jobId: `early-${orderId}`, attempts: 6, backoff: { type: 'fixed', delay: 300 } },
-        );
-
         await waitForStatus(orderId, 'expired', 10_000);
 
         const job = await waitFor(
           async () => {
-            const found = await testQueues()[QUEUE.orderExpiry].getJob(`early-${orderId}`);
+            const found = await expiryJob(orderId);
             return (await found?.getState()) === 'completed' ? found : undefined;
           },
           5_000,
           'the early job to complete',
         );
-        expect(job.attemptsMade).toBeGreaterThan(1);
+        expect(job.opts).toMatchObject({
+          attempts: 5,
+          backoff: { type: 'exponential', delay: 1_000 },
+        });
+        // Waiting for the deadline cost no attempt: this is the first one.
+        expect(job.attemptsMade).toBe(1);
+        expect(job.returnvalue).toBe('expired');
         expect((await alice()).abandonedOrdersCount).toBe(1);
+      } finally {
+        await started.close();
+      }
+    });
+
+    it('logs an expiry job that fails', async () => {
+      const orderId = await placeOverdue();
+      const started = await createTestWorker({ start: true });
+      try {
+        jest
+          .spyOn(started.get(ExpiryService), 'expireOrder')
+          .mockRejectedValue(new Error('database is gone'));
+        const logged = jest.spyOn(Logger.prototype, 'error');
+        await testQueues()[QUEUE.orderExpiry].add(
+          'expire-order',
+          { orderId },
+          { jobId: `failing-${orderId}`, attempts: 1 },
+        );
+
+        await waitFor(
+          async () =>
+            logged.mock.calls.some(([message]) =>
+              /failing-.*attempt 1 of 1.*database is gone/.test(String(message)),
+            )
+              ? true
+              : undefined,
+          5_000,
+          'the failed job to be logged',
+        );
       } finally {
         await started.close();
       }

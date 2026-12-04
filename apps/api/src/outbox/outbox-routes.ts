@@ -45,7 +45,8 @@ const ROUTES: Routes = {
     // delay is the time really left even when this process's clock is wrong;
     // BullMQ counts a delay from the moment the job is added. The delay only
     // decides when the job wakes up: whether the order expires is decided in
-    // the database, and a job that wakes early is retried (see ExpiryProcessor).
+    // the database, and a job that wakes early goes back to sleep for the time
+    // left without using an attempt (see ExpiryProcessor).
     route: ({ orderId, expiresAt }, _config, now) => ({
       queue: QUEUE.orderExpiry,
       name: 'expire-order',

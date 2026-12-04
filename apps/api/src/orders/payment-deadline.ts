@@ -73,6 +73,12 @@ export interface PaymentState {
   paymentStatus: PaymentStatus;
   /** `"expiresAt" <= now()` on the database clock. */
   deadlinePassed: boolean;
+  /**
+   * Milliseconds from the database's `now()` to the deadline, rounded up;
+   * zero or negative once it has passed. A duration, not a moment, so it
+   * means the same on a process whose own clock is wrong.
+   */
+  msUntilDeadline: number;
 }
 
 /**
@@ -85,7 +91,9 @@ export async function lockPaymentState(
   orderId: string,
 ): Promise<PaymentState | null> {
   const rows = await tx.$queryRaw<PaymentState[]>`
-    SELECT "paymentStatus"::text AS "paymentStatus", "expiresAt" <= now() AS "deadlinePassed"
+    SELECT "paymentStatus"::text AS "paymentStatus",
+           "expiresAt" <= now() AS "deadlinePassed",
+           ceil(extract(epoch FROM "expiresAt" - now()) * 1000)::float8 AS "msUntilDeadline"
     FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
   return rows[0] ?? null;
 }

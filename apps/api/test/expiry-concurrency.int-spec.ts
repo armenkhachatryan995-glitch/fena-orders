@@ -77,11 +77,14 @@ describe('payment against expiry', () => {
       .set('Idempotency-Key', newKey())
       .send({ outcome: 'succeed' })
       .then((response) => response);
-  /** What the expiry job does: an early call is retried until the order is due. */
+  /** A real `expireOrder` call, reduced to its outcome. */
+  const expire = (orderId: string): Promise<ExpiryOutcome> =>
+    expiry.expireOrder(orderId).then(({ outcome }) => outcome);
+  /** What the expiry job does: an early call is repeated until the order is due. */
   const expireWhenDue = (orderId: string): Promise<ExpiryOutcome> =>
     waitFor(
       async () => {
-        const outcome = await expiry.expireOrder(orderId);
+        const outcome = await expire(orderId);
         return outcome === 'not_due' ? undefined : outcome;
       },
       10_000,
@@ -160,7 +163,7 @@ describe('payment against expiry', () => {
       await setDeadline(orderId, -1_000);
 
       const [payment, outcome] = await releaseTogether(lockOrder(orderId), 2, () =>
-        Promise.all([pay(orderId), expiry.expireOrder(orderId)]),
+        Promise.all([pay(orderId), expire(orderId)]),
       );
 
       expect(await expectOneConsistentWinner(orderId, payment, outcome)).toBe('expired');
@@ -170,7 +173,7 @@ describe('payment against expiry', () => {
       const orderId = await place();
 
       const [payment, outcome] = await releaseTogether(lockOrder(orderId), 2, () =>
-        Promise.all([pay(orderId), expiry.expireOrder(orderId)]),
+        Promise.all([pay(orderId), expire(orderId)]),
       );
 
       expect(payment.status).toBe(201);
@@ -199,7 +202,7 @@ describe('payment against expiry', () => {
           10_000,
           'the deadline to pass',
         );
-        const expiring = expiry.expireOrder(orderId);
+        const expiring = expire(orderId);
         return Promise.all([paying, expiring]);
       });
 
@@ -229,7 +232,7 @@ describe('payment against expiry', () => {
     await setDeadline(orderId, -1_000);
 
     const outcomes = await releaseTogether(lockOrder(orderId), 5, () =>
-      Promise.all(Array.from({ length: 5 }, () => expiry.expireOrder(orderId))),
+      Promise.all(Array.from({ length: 5 }, () => expire(orderId))),
     );
 
     expect([...outcomes].sort()).toEqual([
