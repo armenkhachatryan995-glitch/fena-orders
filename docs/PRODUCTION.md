@@ -56,7 +56,12 @@ of it is done here. The order is the order in which I would do it.
 
 - Rate limits at the load balancer and per customer, especially on order creation: an unpaid
   order holds stock for the whole payment window.
-- TLS everywhere, security headers, CORS limited to the real origin.
+- TLS everywhere, CORS limited to the real origin. The API sets three basic headers by hand
+  (`nosniff`, `Referrer-Policy`, `X-Frame-Options`); the full set (CSP, HSTS) comes from
+  `helmet` or the edge proxy.
+- Swagger (`/docs`) is public today. In production: behind staff login, or not served at all.
+- Postgres and Redis are not published by the production deployment at all (compose binds
+  them to `127.0.0.1` for development), and they get real credentials.
 - Secrets from a secrets manager, not from `.env`. Separate database users for the API, the
   worker and migrations.
 - Dependency and image scanning. A runtime image without development dependencies.

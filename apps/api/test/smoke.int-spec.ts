@@ -22,6 +22,18 @@ describe('integration harness', () => {
     expect(response.body).toEqual({ status: 'ok' });
   });
 
+  it('sends the basic security headers on every answer, errors included', async () => {
+    for (const path of ['/health', '/does-not-exist']) {
+      const response = await request(app.getHttpServer()).get(path);
+
+      expect(response.headers).toMatchObject({
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        'x-frame-options': 'DENY',
+      });
+    }
+  });
+
   it('uses the same error contract as production', async () => {
     const response = await request(app.getHttpServer()).get('/does-not-exist');
 

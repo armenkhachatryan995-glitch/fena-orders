@@ -450,6 +450,22 @@ describe('POST /orders', () => {
     it.each([
       ['an invalid body', { email: 'alice@example.test', items: [] }, 422, 'VALIDATION_FAILED'],
       [
+        'a NUL character in a product id',
+        { email: 'alice@example.test', items: [item('prod_oak\u0000table')] },
+        422,
+        'VALIDATION_FAILED',
+      ],
+      [
+        'a NUL character in the coupon code',
+        {
+          email: 'alice@example.test',
+          items: [item('prod_oak_table')],
+          couponCode: 'SOFA\u000020',
+        },
+        422,
+        'VALIDATION_FAILED',
+      ],
+      [
         'an unknown customer',
         { email: 'nobody@example.test', items: [item('prod_oak_table')] },
         404,

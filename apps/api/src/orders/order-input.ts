@@ -23,6 +23,16 @@ export interface NormalizedOrderInput {
   couponCode: string | null;
 }
 
+/**
+ * What a product id or a coupon code may consist of. They are plain tokens
+ * (`prod_oak_table`, `SOFA20`), so everything else is refused at the door
+ * with 422 instead of being looked up. This is not only tidiness: a NUL
+ * character inside such a value is refused by Postgres itself, and the
+ * request would end as a 500.
+ */
+export const TOKEN_PATTERN = /^[A-Za-z0-9_.:-]+$/;
+export const TOKEN_FORMAT = 'letters, digits, "_", "-", "." or ":"';
+
 /** Coupon codes are stored uppercase; compare them the same way. */
 export const normalizeCouponCode = (code: string): string => code.trim().toUpperCase();
 

@@ -238,6 +238,27 @@ describe('POST /orders/quote', () => {
 
     it('rejects an empty basket', () => expectInvalid({ ...valid, items: [] }, 'items'));
 
+    // Postgres refuses a NUL character in text, so one that reached a query
+    // would come back as a 500. Ids and codes are plain tokens; anything else
+    // is turned away here.
+    it.each([
+      ['a NUL character', 'prod_oak\u0000table'],
+      ['a space', 'prod oak table'],
+      ['a line break', 'prod_oak_table\n'],
+    ])('rejects a product id with %s', (_name, productId) =>
+      expectInvalid({ ...valid, items: [{ productId, quantity: 1 }] }, 'items.0.productId'),
+    );
+
+    it.each([
+      ['a NUL character', 'SOFA\u000020'],
+      ['a space inside', 'SOFA 20'],
+    ])('rejects a coupon code with %s', (_name, couponCode) =>
+      expectInvalid({ ...valid, couponCode }, 'couponCode'),
+    );
+
+    it('rejects an email with a NUL character', () =>
+      expectInvalid({ ...valid, email: 'ali\u0000ce@example.test' }, 'email'));
+
     it('rejects a missing basket', () => expectInvalid({ email: valid.email }, 'items'));
 
     it('accepts 50 entries and rejects 51', async () => {

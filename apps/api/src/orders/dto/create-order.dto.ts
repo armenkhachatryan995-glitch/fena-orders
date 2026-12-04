@@ -9,19 +9,27 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  Matches,
   Max,
   MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
 import { NormalizeEmail } from '../../common/normalize-email';
-import { MAX_ITEM_QUANTITY, MAX_ORDER_ITEMS, normalizeCouponCode } from '../order-input';
+import {
+  MAX_ITEM_QUANTITY,
+  MAX_ORDER_ITEMS,
+  normalizeCouponCode,
+  TOKEN_FORMAT,
+  TOKEN_PATTERN,
+} from '../order-input';
 
 export class OrderItemDto {
-  @ApiProperty({ example: 'prod_oak_table' })
+  @ApiProperty({ example: 'prod_oak_table', maxLength: 100, pattern: TOKEN_PATTERN.source })
   @IsString()
   @IsNotEmpty()
   @MaxLength(100)
+  @Matches(TOKEN_PATTERN, { message: `productId may only contain ${TOKEN_FORMAT}` })
   productId!: string;
 
   @ApiProperty({ example: 1, minimum: 1, maximum: MAX_ITEM_QUANTITY })
@@ -69,5 +77,6 @@ export class CreateOrderDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(64)
+  @Matches(TOKEN_PATTERN, { message: `couponCode may only contain ${TOKEN_FORMAT}` })
   couponCode?: string | null;
 }
