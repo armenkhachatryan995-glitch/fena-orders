@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push to the same branch makes the older run pointless: cancel it.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# The jobs only read the repository; they publish nothing.
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Lint, types, tests, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      # Also generates the Prisma client (root postinstall).
+      - run: npm ci
+      # The API and the web app import the shared package; build it first so
+      # every later step sees it, whatever order they run in.
+      - run: npm run build -w @fena/shared
+      - run: npm run lint
+      - run: npm run typecheck
+      - name: Unit tests (API and web)
+        run: npm test
+      # Real Postgres and Redis started by Testcontainers; the runner has Docker.
+      - name: Integration tests (API)
+        run: npm run test:int -w @fena/api
+      - run: npm run build -w @fena/api
+      - run: npm run build -w @fena/web

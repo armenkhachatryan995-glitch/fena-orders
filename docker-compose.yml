@@ -1,7 +1,52 @@
-# Local infrastructure. App services (api, worker, web) are added later.
-# Host ports 5433 and 6380 are used so the stack does not collide with a
-# Postgres or Redis that is already running on the default ports.
+# The whole system with one command:
+#
+#   cp .env.example .env && docker compose up --build
+#
+#   web      http://localhost:5173
+#   API      http://localhost:3000   (Swagger at /docs)
+#   Mailpit  http://localhost:8025   (the inbox that catches every email)
+#
+# HOW CONFIGURATION WORKS
+# Compose reads `.env` only to fill in the ${...} placeholders below; nothing
+# is passed to a container unless it is listed here. That keeps two ways of
+# running the code working from the same `.env`:
+#   - in compose, the services reach each other by service name on the compose
+#     network (postgres:5432, redis:6379, mailpit:1025). Those addresses are
+#     fixed below, so the localhost URLs in `.env` are ignored here;
+#   - on the host (`npm run dev`), the API and worker read `.env` themselves and
+#     use its localhost URLs, which point at the published ports of this file.
+#     Start only the infrastructure for that: `docker compose up -d postgres redis mailpit`.
+# Every placeholder has a default, so the stack also starts without a `.env`.
+#
+# HOST PORTS
+# Each published port can be moved without editing this file, in `.env` or
+# inline: `API_HOST_PORT=3001 WEB_HOST_PORT=8080 docker compose up`.
+# Postgres and Redis default to 5433 and 6380 so they do not collide with a
+# local Postgres or Redis on the standard ports.
 name: fena-orders
+
+# Settings of the API and the worker (one image, one configuration).
+x-app-environment: &app-environment # Fixed: addresses inside the compose network.
+  DATABASE_URL: postgresql://fena:fena@postgres:5432/fena_orders
+  REDIS_URL: redis://redis:6379
+  SMTP_HOST: mailpit
+  SMTP_PORT: 1025
+  API_PORT: 3000
+  # The browser origin allowed by CORS. The web app calls the API through its
+  # own origin (/api), so this only matters for a web app served from elsewhere.
+  WEB_ORIGIN: http://localhost:${WEB_HOST_PORT:-5173}
+  # Tunable from `.env`. The defaults are the same as in .env.example.
+  MAIL_FROM: ${MAIL_FROM:-orders@example.test}
+  ORDER_EXPIRY_SECONDS: ${ORDER_EXPIRY_SECONDS:-600}
+  EXPIRY_SWEEP_SECONDS: ${EXPIRY_SWEEP_SECONDS:-60}
+  OUTBOX_POLL_MS: ${OUTBOX_POLL_MS:-1000}
+  OUTBOX_PUBLISH_TIMEOUT_MS: ${OUTBOX_PUBLISH_TIMEOUT_MS:-5000}
+  EMAIL_MAX_ATTEMPTS: ${EMAIL_MAX_ATTEMPTS:-5}
+  EMAIL_BACKOFF_MS: ${EMAIL_BACKOFF_MS:-2000}
+  REFUND_SIMULATED_DELAY_MS: ${REFUND_SIMULATED_DELAY_MS:-3000}
+  REFUND_SWEEP_SECONDS: ${REFUND_SWEEP_SECONDS:-60}
+  REFUND_SWEEP_AFTER_SECONDS: ${REFUND_SWEEP_AFTER_SECONDS:-120}
+  ENABLE_SYSTEM_TOOLS: ${ENABLE_SYSTEM_TOOLS:-true}
 
 services:
   postgres:
@@ -11,7 +56,7 @@ services:
       POSTGRES_PASSWORD: fena
       POSTGRES_DB: fena_orders
     ports:
-      - '5433:5432'
+      - '${POSTGRES_HOST_PORT:-5433}:5432'
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -24,7 +69,7 @@ services:
     image: redis:7-alpine
     command: ['redis-server', '--appendonly', 'yes']
     ports:
-      - '6380:6379'
+      - '${REDIS_HOST_PORT:-6380}:6379'
     volumes:
       - redis-data:/data
     healthcheck:
@@ -36,10 +81,88 @@ services:
   mailpit:
     image: axllent/mailpit:latest
     ports:
-      - '1025:1025' # SMTP
-      - '8025:8025' # web inbox
+      - '${MAILPIT_SMTP_HOST_PORT:-1025}:1025' # SMTP
+      - '${MAILPIT_UI_HOST_PORT:-8025}:8025' # web inbox and HTTP API
     healthcheck:
       test: ['CMD', '/mailpit', 'readyz']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Runs once per `up` and exits: applies the migrations that are not applied
+  # yet, then the seed. Both are safe to repeat: the seed only creates rows
+  # that are missing, so a second `docker compose up` changes no data.
+  migrate:
+    build: &api-build
+      context: .
+      dockerfile: apps/api/Dockerfile
+    image: fena-orders-api
+    command: ['sh', '-c', 'npx prisma migrate deploy && npx prisma db seed']
+    environment:
+      DATABASE_URL: postgresql://fena:fena@postgres:5432/fena_orders
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # No host port: the API is reached through `web` (nginx), which is what
+  # allows several instances: `docker compose up -d --scale api=2 --scale worker=2`.
+  api:
+    build: *api-build
+    image: fena-orders-api
+    command: ['node', 'dist/main.js']
+    environment: *app-environment
+    # An init process as PID 1 forwards signals and reaps child processes.
+    init: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # The image has no curl; Node's own fetch does the same job.
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  # Same image as the API, different entry file. Listens on no port.
+  worker:
+    build: *api-build
+    image: fena-orders-api
+    command: ['node', 'dist/worker.js']
+    environment: *app-environment
+    init: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+
+  # nginx: serves the web app and is the single entrance to the API.
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    image: fena-orders-web
+    ports:
+      - '${WEB_HOST_PORT:-5173}:80' # web app; /api/* is forwarded to the API
+      - '${API_HOST_PORT:-3000}:3000' # the API alone (Swagger, curl)
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '--spider', 'http://127.0.0.1/']
       interval: 5s
       timeout: 3s
       retries: 10
