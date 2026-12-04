@@ -20,6 +20,10 @@ import type { DbClient } from '../prisma/db-client';
  * `databaseNow`: the `secondsUntilExpiry` and `availableActions` of an order
  * response, and the delay of the expiry job. An instance whose own clock is
  * wrong therefore still tells the client what the database will decide.
+ *
+ * The columns compared with `now()` are `timestamptz` (see schema.prisma), so
+ * the comparison is between two moments and does not depend on the TimeZone
+ * setting of the database session.
  */
 
 /**

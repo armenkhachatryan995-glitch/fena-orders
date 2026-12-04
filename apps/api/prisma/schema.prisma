@@ -52,6 +52,12 @@ enum EmailStatus {
   failed
 }
 
+/// Every DateTime is `@db.Timestamptz(3)`: a moment in time. The raw SQL that
+/// guards deadlines compares these columns with `now()` and assigns `now()`
+/// to them; with Prisma's default (`timestamp` without time zone) Postgres
+/// would convert through the session's TimeZone setting on every such
+/// statement, and a database not configured for UTC would expire orders hours
+/// early or late. test/session-time-zone.int-spec.ts keeps it that way.
 model Customer {
   id                   String           @id
   name                 String
@@ -77,7 +83,7 @@ model DiscountCoupon {
   /// null = applies to every line
   category           Category?
   reservedByOrderId  String?   @unique
-  usedAt             DateTime?
+  usedAt             DateTime? @db.Timestamptz(3)
 
   @@unique([customerId, code])
 }
@@ -111,13 +117,13 @@ model Order {
   totalMinor       Int
   status           OrderStatus         @default(open)
   paymentStatus    PaymentStatus       @default(pending)
-  expiresAt        DateTime
-  paidAt           DateTime?
+  expiresAt        DateTime            @db.Timestamptz(3)
+  paidAt           DateTime?           @db.Timestamptz(3)
   idempotencyKey   String              @unique
   /// Hash of the create request, to detect an idempotency key reused with a different body.
   requestHash      String
-  createdAt        DateTime            @default(now())
-  updatedAt        DateTime            @updatedAt
+  createdAt        DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime            @updatedAt @db.Timestamptz(3)
   lines            OrderLine[]
   paymentAttempts  PaymentAttempt[]
   refund           Refund?
@@ -154,7 +160,7 @@ model PaymentAttempt {
   outcome        PaymentOutcome
   failureReason  String?
   idempotencyKey String         @unique
-  createdAt      DateTime       @default(now())
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
 
   @@index([orderId])
 }
@@ -165,8 +171,8 @@ model Refund {
   order       Order        @relation(fields: [orderId], references: [id])
   amountMinor Int
   status      RefundStatus @default(pending)
-  requestedAt DateTime     @default(now())
-  completedAt DateTime?
+  requestedAt DateTime     @default(now()) @db.Timestamptz(3)
+  completedAt DateTime?    @db.Timestamptz(3)
 }
 
 model EmailNotification {
@@ -177,7 +183,7 @@ model EmailNotification {
   status    EmailStatus @default(pending)
   attempts  Int         @default(0)
   lastError String?
-  sentAt    DateTime?
+  sentAt    DateTime?   @db.Timestamptz(3)
 
   @@unique([orderId, type])
 }
@@ -195,10 +201,10 @@ model OutboxEvent {
   id          String    @id @default(uuid())
   type        String
   payload     Json
-  createdAt   DateTime  @default(now())
-  publishedAt DateTime?
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  publishedAt DateTime? @db.Timestamptz(3)
   attempts    Int       @default(0)
-  failedAt    DateTime?
+  failedAt    DateTime? @db.Timestamptz(3)
   lastError   String?
 
   /// Serves the relay's query: both IS NULL conditions, then `createdAt` order.
