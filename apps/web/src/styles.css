@@ -469,3 +469,309 @@ a {
   background: var(--accent-soft);
   color: var(--accent-dark);
 }
+
+/* ---------- Email gate ---------- */
+
+.gate {
+  max-width: 440px;
+  margin: var(--s6) auto 0;
+}
+
+/* ---------- Shop ---------- */
+
+.shop {
+  display: grid;
+  gap: var(--s5);
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+
+.product-grid {
+  display: grid;
+  gap: var(--s4);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.product {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+}
+
+.product-body {
+  display: grid;
+  gap: var(--s1);
+  /* Pushes the footer down so prices and buttons line up across a row. */
+  flex: 1;
+  align-content: start;
+}
+
+.product-category {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.product-name {
+  font-size: 1.0625rem;
+}
+
+.product-footer {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--s3);
+}
+
+.product-price {
+  font-size: 1.125rem;
+  font-weight: 650;
+}
+
+.product-unavailable {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* ---------- Quantity stepper ---------- */
+
+.stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.stepper-button {
+  width: var(--tap);
+  height: var(--tap);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.stepper-button:hover:not(:disabled) {
+  background: var(--neutral-soft);
+}
+
+.stepper-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.stepper-value {
+  min-width: 2.5ch;
+  padding: 0 var(--s1);
+  text-align: center;
+  font-weight: 600;
+}
+
+/* ---------- Basket and order lines ---------- */
+
+.lines {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  padding: var(--s3) 0;
+  border-top: 1px solid var(--border);
+}
+
+.line:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.line:last-child {
+  padding-bottom: 0;
+}
+
+.line-main {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.line-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.line-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+}
+
+.line-amount {
+  justify-self: end;
+  font-weight: 600;
+  /* Room for an amount before it arrives, so the row does not change width. */
+  min-width: 7ch;
+  text-align: right;
+}
+
+/* ---------- Choices (radio list) ---------- */
+
+.choices {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: var(--tap);
+  padding: var(--s2) 0;
+  cursor: pointer;
+}
+
+.choice input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.choice-disabled {
+  cursor: not-allowed;
+}
+
+.choice-disabled strong {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.choice-reason {
+  display: block;
+  color: var(--warning);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+/* ---------- Price breakdown ---------- */
+
+.breakdown {
+  display: grid;
+  gap: var(--s2);
+  transition: opacity 120ms ease;
+}
+
+/* A newer price is loading: the old one stays in place, dimmed, so nothing jumps. */
+.breakdown-updating {
+  opacity: 0.5;
+}
+
+.breakdown-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--s4);
+}
+
+.breakdown-row dd {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.breakdown-total {
+  margin-top: var(--s1);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--border);
+  font-size: 1.1875rem;
+  font-weight: 700;
+}
+
+/* ---------- Checkout ---------- */
+
+.checkout {
+  display: grid;
+  gap: var(--s4);
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+
+.checkout-summary {
+  display: grid;
+  gap: var(--s4);
+}
+
+.checkout-summary > h2 {
+  margin-bottom: 0;
+}
+
+/* ---------- Wider screens ---------- */
+
+@media (min-width: 640px) {
+  .product-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  /* One row per line: name, controls, amount. */
+  .line {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+
+  .line-main {
+    grid-column: auto;
+  }
+}
+
+@media (min-width: 960px) {
+  .page {
+    padding-top: var(--s6);
+  }
+
+  .shop {
+    grid-template-columns: minmax(0, 1fr) 340px;
+  }
+
+  .checkout {
+    grid-template-columns: minmax(0, 1fr) 360px;
+  }
+
+  /* The basket and the summary stay in view while the page scrolls. */
+  .shop-basket,
+  .checkout-summary {
+    position: sticky;
+    top: var(--s4);
+  }
+
+  /* In the narrow sidebar the basket lines stack again. */
+  .shop-basket .line {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .shop-basket .line-main {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (min-width: 1200px) {
+  .product-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}

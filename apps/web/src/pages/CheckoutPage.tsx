@@ -1,4 +1,227 @@
-/** Placeholder: the real page arrives in a later commit. */
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMemo, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ApiError, api, hasCode } from '../api/client';
+import { queryKeys, useProducts } from '../api/hooks';
+import type { Customer, OrderRequest } from '../api/types';
+import { Basket } from '../components/Basket';
+import { CouponPicker } from '../components/CouponPicker';
+import { ErrorBlock, InlineError } from '../components/ErrorBlock';
+import { PriceBreakdown } from '../components/PriceBreakdown';
+import { RequireCustomer } from '../components/RequireCustomer';
+import { useBasket } from '../hooks/useBasket';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
+
+const QUOTE_DEBOUNCE_MS = 300;
+
 export function CheckoutPage() {
-  return <h1>Checkout</h1>;
+  return <RequireCustomer>{(customer) => <Checkout customer={customer} />}</RequireCustomer>;
+}
+
+/**
+ * Two requests are "the same order" when email, products with quantities and
+ * coupon are equal. Items are sorted because their order does not matter; the
+ * server compares requests the same way (hashOrderInput in the API).
+ */
+function fingerprint(request: OrderRequest): string {
+  const items = request.items
+    .map((item): [string, number] => [item.productId, item.quantity])
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return JSON.stringify([request.email, items, request.couponCode]);
+}
+
+type ErrorPlace = 'basket' | 'coupon' | 'submit';
+const BASKET_ERROR_CODES = [
+  'OUT_OF_STOCK',
+  'PRODUCT_NOT_FOUND',
+  'PRODUCT_NOT_AVAILABLE_IN_CURRENCY',
+];
+
+/** Where on the page an error belongs: next to what caused it. */
+function placeOf(error: unknown): ErrorPlace {
+  if (!(error instanceof ApiError)) return 'submit';
+  if (error.code.startsWith('COUPON_')) return 'coupon';
+  if (BASKET_ERROR_CODES.includes(error.code)) return 'basket';
+  return 'submit';
+}
+
+/** "Only 1 available" per product, from the details of an OUT_OF_STOCK error. */
+function stockMessages(error: unknown): Record<string, string> {
+  if (!hasCode(error, 'OUT_OF_STOCK')) return {};
+  const items = (error.details as { items?: unknown } | undefined)?.items;
+  if (!Array.isArray(items)) return {};
+  const messages: Record<string, string> = {};
+  for (const item of items as { productId?: unknown; available?: unknown }[]) {
+    if (typeof item.productId === 'string' && typeof item.available === 'number') {
+      messages[item.productId] =
+        item.available > 0 ? `Only ${item.available} available` : 'Out of stock';
+    }
+  }
+  return messages;
+}
+
+function Checkout({ customer }: { customer: Customer }) {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const products = useProducts(customer.email);
+  const basket = useBasket(customer.email);
+  const [couponCode, setCouponCode] = useState<string | null>(null);
+
+  // What would be ordered right now.
+  const request = useMemo<OrderRequest>(
+    () => ({ email: customer.email, items: basket.items, couponCode }),
+    [customer.email, basket.items, couponCode],
+  );
+  // The same, once it has been unchanged for 300 ms: this is what gets quoted.
+  const quotedRequest = useDebouncedValue(request, QUOTE_DEBOUNCE_MS);
+
+  /**
+   * The price comes from the server for every change. The request is part of
+   * the query key, so each basket/coupon combination has its own cache entry:
+   * a slow answer for an older basket lands in ITS entry and can never replace
+   * the price shown for the current one. The abort signal also cancels the
+   * request that is no longer needed.
+   */
+  const quote = useQuery({
+    queryKey: ['quote', quotedRequest],
+    queryFn: ({ signal }) => api.quote(quotedRequest, signal),
+    enabled: quotedRequest.items.length > 0,
+    // Keep the previous price on screen (dimmed) while the new one loads.
+    placeholderData: keepPreviousData,
+  });
+
+  /**
+   * IDEMPOTENCY KEY RULE: one key per distinct order request, for as long as
+   * this page is open.
+   * - Same basket and coupon submitted again (double click, network error,
+   *   503, lost response): the SAME key, so the server returns the order it
+   *   already created instead of creating a second one.
+   * - Basket or coupon changed: a NEW key. It is a different order, and the
+   *   server rejects an old key that arrives with a different body
+   *   (409 IDEMPOTENCY_KEY_REUSED).
+   * A Map (not a single value) so that changing the basket and changing it
+   * back still finds the key of the first attempt. After a successful order
+   * the page is left, so a later checkout starts with fresh keys.
+   */
+  const keys = useRef(new Map<string, string>());
+  const keyFor = (orderRequest: OrderRequest): string => {
+    const id = fingerprint(orderRequest);
+    const existing = keys.current.get(id);
+    if (existing) return existing;
+    const created = crypto.randomUUID();
+    keys.current.set(id, created);
+    return created;
+  };
+
+  const place = useMutation({
+    mutationFn: (orderRequest: OrderRequest) => api.createOrder(orderRequest, keyFor(orderRequest)),
+    onSuccess: (order) => {
+      queryClient.setQueryData(queryKeys.order(order.id), order);
+      basket.clear();
+      // `replace`: Back from the order must not return to a spent checkout.
+      navigate(`/orders/${order.id}`, { replace: true });
+    },
+    // Success or failure, stock and coupon state may have changed on the server.
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.products(customer.email) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.customer(customer.email) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.ordersOf(customer.email) });
+      void queryClient.invalidateQueries({ queryKey: ['quote'] });
+    },
+  });
+
+  if (basket.items.length === 0 && !place.isSuccess) {
+    return (
+      <div className="empty">
+        <h1>Your basket is empty</h1>
+        <p>Add a product before checking out.</p>
+        <Link className="button button-primary" to="/">
+          Go to the shop
+        </Link>
+      </div>
+    );
+  }
+
+  // The price on screen belongs to the current basket only when the debounce
+  // has caught up and that quote has arrived. Until then: no ordering.
+  const quoteIsCurrent =
+    quotedRequest === request && quote.isSuccess && !quote.isPlaceholderData && !quote.isFetching;
+  const canPlace = quoteIsCurrent && !place.isPending;
+
+  // An error of the last submit is shown only while the basket is still the
+  // one that failed; once it changes, the error no longer describes the page.
+  const placeError =
+    place.isError && fingerprint(place.variables) === fingerprint(request) ? place.error : null;
+  const quoteError = quotedRequest === request && quote.isError ? quote.error : null;
+  const error = placeError ?? quoteError;
+  const errorPlace = error ? placeOf(error) : null;
+
+  const submit = () => {
+    // The disabled button already stops a second click; and if two submits did
+    // get through, they would carry the same key and create one order.
+    if (!canPlace) return;
+    place.mutate(request);
+  };
+
+  return (
+    <>
+      <div className="page-header">
+        <h1>Checkout</h1>
+        <Link to="/">Back to the shop</Link>
+      </div>
+
+      <div className="checkout">
+        <div className="stack">
+          <section className="card" aria-labelledby="checkout-basket">
+            <h2 id="checkout-basket">Basket</h2>
+            {products.isError ? (
+              <ErrorBlock error={products.error} onRetry={() => void products.refetch()} />
+            ) : products.isPending ? (
+              <p className="loading">Loading your basket…</p>
+            ) : (
+              <Basket
+                items={basket.items}
+                products={products.data.products}
+                currency={customer.orderCurrency}
+                onQuantityChange={basket.setQuantity}
+                pricedLines={quoteIsCurrent ? quote.data.lines : []}
+                lineErrors={stockMessages(error)}
+              />
+            )}
+            {errorPlace === 'basket' && <InlineError error={error} />}
+          </section>
+
+          <section className="card" aria-labelledby="checkout-coupon">
+            <h2 id="checkout-coupon">Coupon</h2>
+            <CouponPicker
+              coupons={customer.coupons}
+              selected={couponCode}
+              onSelect={setCouponCode}
+            />
+            {errorPlace === 'coupon' && <InlineError error={error} />}
+          </section>
+        </div>
+
+        <section className="card checkout-summary" aria-labelledby="checkout-summary">
+          <h2 id="checkout-summary">Summary</h2>
+          <PriceBreakdown
+            summary={quoteError ? undefined : quote.data}
+            updating={!quoteIsCurrent && !quoteError}
+          />
+          {errorPlace === 'submit' && <InlineError error={error} />}
+          <button
+            type="button"
+            className="button button-primary button-block"
+            disabled={!canPlace}
+            onClick={submit}
+          >
+            {place.isPending ? 'Placing order…' : 'Place order'}
+          </button>
+          <p className="muted small">
+            The order is held for 10 minutes while it waits for payment.
+          </p>
+        </section>
+      </div>
+    </>
+  );
 }

@@ -1,0 +1,229 @@
+import { QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createQueryClient } from '../api/hooks';
+import type { BasketItem } from '../api/types';
+import { SessionProvider } from '../lib/session';
+import { type RecordedCall, errorResponse, jsonResponse, stubFetch } from '../test/fetch';
+import { ALICE, PRODUCTS, order, quoteWithTotal } from '../test/fixtures';
+import { CheckoutPage } from './CheckoutPage';
+
+afterEach(() => vi.unstubAllGlobals());
+
+const BASKET_KEY = `fena.basket.${ALICE.email}`;
+
+function OrderPageStub() {
+  return <h1>Order page {useParams().id}</h1>;
+}
+
+/** Opens /checkout as Alice with this basket already in the session. */
+function renderCheckout(basket: BasketItem[]) {
+  window.sessionStorage.setItem('fena.email', JSON.stringify(ALICE.email));
+  window.sessionStorage.setItem(BASKET_KEY, JSON.stringify(basket));
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <SessionProvider>
+        <MemoryRouter
+          initialEntries={['/checkout']}
+          future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+        >
+          <Routes>
+            <Route path="/checkout" element={<CheckoutPage />} />
+            <Route path="/orders/:id" element={<OrderPageStub />} />
+          </Routes>
+        </MemoryRouter>
+      </SessionProvider>
+    </QueryClientProvider>,
+  );
+}
+
+type Handler = (call: RecordedCall) => Response | Promise<Response> | undefined;
+
+/** The API for these tests: customer and products are fixed, the rest is scripted per test. */
+function stubApi(scripted: Handler): RecordedCall[] {
+  return stubFetch((call) => {
+    const answer = scripted(call);
+    if (answer) return answer;
+    if (call.path.startsWith('/customers/lookup')) return jsonResponse(200, ALICE);
+    if (call.path.startsWith('/products')) return jsonResponse(200, PRODUCTS);
+    if (call.path === '/orders/quote') return jsonResponse(200, quoteWithTotal(2940));
+    throw new Error(`Unexpected request: ${call.method} ${call.path}`);
+  });
+}
+
+const isCreate = (call: RecordedCall) => call.method === 'POST' && call.path === '/orders';
+const isQuote = (call: RecordedCall) => call.path === '/orders/quote';
+const keyOf = (call: RecordedCall | undefined) => call?.headers.get('Idempotency-Key');
+
+const LAMP: BasketItem[] = [{ productId: 'prod_desk_lamp', quantity: 2 }];
+
+/** The button becomes enabled only once the quote for the current basket is on screen. */
+async function placeOrderButton(): Promise<HTMLElement> {
+  const button = await screen.findByRole('button', { name: 'Place order' });
+  await waitFor(() => expect(button).toBeEnabled());
+  return button;
+}
+
+describe('CheckoutPage', () => {
+  it("shows the server's price and sends the basket and coupon it was quoted for", async () => {
+    const calls = stubApi((call) =>
+      // A total no arithmetic on the basket could produce: it can only come from the quote.
+      isQuote(call) ? jsonResponse(200, quoteWithTotal(77777)) : undefined,
+    );
+    renderCheckout(LAMP);
+
+    expect(await screen.findByText('£777.77')).toBeInTheDocument();
+    expect(calls.find(isQuote)?.body).toEqual({
+      email: ALICE.email,
+      items: LAMP,
+      couponCode: null,
+    });
+    // Quotes save nothing, so they carry no idempotency key.
+    expect(calls.find(isQuote)?.headers.has('Idempotency-Key')).toBe(false);
+  });
+
+  it('asks for a new quote when a coupon is picked, and disables unusable coupons', async () => {
+    const calls = stubApi(() => undefined);
+    renderCheckout(LAMP);
+
+    await userEvent.click(await screen.findByRole('radio', { name: /WELCOME10/ }));
+
+    await waitFor(() =>
+      expect(calls.filter(isQuote).at(-1)?.body).toMatchObject({ couponCode: 'WELCOME10' }),
+    );
+    expect(screen.getByRole('radio', { name: /OLD50/ })).toBeDisabled();
+    expect(screen.getByText(/expired/i)).toBeInTheDocument();
+  });
+
+  it('retries a failed submit with the SAME idempotency key, then opens the order', async () => {
+    let attempts = 0;
+    const calls = stubApi((call) => {
+      if (!isCreate(call)) return undefined;
+      attempts += 1;
+      return attempts === 1
+        ? errorResponse(503, 'SERVICE_BUSY', 'The service is busy, please try again')
+        : jsonResponse(201, order({ id: 'order-123' }));
+    });
+    renderCheckout(LAMP);
+
+    await userEvent.click(await placeOrderButton());
+    expect(await screen.findByText(/busy.*try again/i)).toBeInTheDocument();
+
+    await userEvent.click(await placeOrderButton());
+    expect(await screen.findByText('Order page order-123')).toBeInTheDocument();
+
+    const creates = calls.filter(isCreate);
+    expect(creates).toHaveLength(2);
+    expect(keyOf(creates[0])).toMatch(/^[A-Za-z0-9_-]{16,128}$/);
+    expect(keyOf(creates[1])).toBe(keyOf(creates[0]));
+    // The basket is spent: going back must not offer the same order again.
+    expect(JSON.parse(window.sessionStorage.getItem(BASKET_KEY) ?? 'null')).toEqual([]);
+  });
+
+  it('shows OUT_OF_STOCK next to the basket, and uses a NEW key once the basket changes', async () => {
+    let attempts = 0;
+    const calls = stubApi((call) => {
+      if (!isCreate(call)) return undefined;
+      attempts += 1;
+      return attempts === 1
+        ? errorResponse(409, 'OUT_OF_STOCK', 'Not enough stock for Desk Lamp', {
+            items: [{ productId: 'prod_desk_lamp', requested: 2, available: 1 }],
+          })
+        : jsonResponse(201, order({ id: 'order-456' }));
+    });
+    renderCheckout(LAMP);
+
+    await userEvent.click(await placeOrderButton());
+
+    expect(await screen.findByText('Not enough stock for Desk Lamp')).toBeInTheDocument();
+    expect(screen.getByText('Only 1 available')).toBeInTheDocument();
+    // Nothing was ordered: the basket is still there to be corrected.
+    expect(screen.queryByText(/Order page/)).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Decrease quantity of Desk Lamp' }));
+    await userEvent.click(await placeOrderButton());
+    expect(await screen.findByText('Order page order-456')).toBeInTheDocument();
+
+    const creates = calls.filter(isCreate);
+    expect(creates[1]?.body).toMatchObject({
+      items: [{ productId: 'prod_desk_lamp', quantity: 1 }],
+    });
+    expect(keyOf(creates[1])).toBeTruthy();
+    expect(keyOf(creates[1])).not.toBe(keyOf(creates[0]));
+  });
+
+  it('cannot create two orders with a double click', async () => {
+    let finish: (response: Response) => void = () => undefined;
+    const calls = stubApi((call) =>
+      isCreate(call) ? new Promise<Response>((resolve) => (finish = resolve)) : undefined,
+    );
+    renderCheckout(LAMP);
+
+    const button = await placeOrderButton();
+    await userEvent.click(button);
+    await userEvent.click(button);
+
+    expect(screen.getByRole('button', { name: /Placing order/ })).toBeDisabled();
+    expect(calls.filter(isCreate)).toHaveLength(1);
+
+    finish(jsonResponse(201, order({ id: 'order-789' })));
+    expect(await screen.findByText('Order page order-789')).toBeInTheDocument();
+  });
+
+  it('never lets a slow, older quote overwrite a newer one', async () => {
+    const pending: ((response: Response) => void)[] = [];
+    const calls = stubApi((call) =>
+      isQuote(call) ? new Promise<Response>((resolve) => pending.push(resolve)) : undefined,
+    );
+    renderCheckout(LAMP);
+
+    // Quote 1 (quantity 2) is asked for and stays unanswered.
+    await waitFor(() => expect(calls.filter(isQuote)).toHaveLength(1));
+    // The basket changes: quote 2 (quantity 3) is asked for after the debounce.
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Increase quantity of Desk Lamp' }),
+    );
+    await waitFor(() => expect(calls.filter(isQuote)).toHaveLength(2));
+    expect(calls.filter(isQuote)[1]?.body).toMatchObject({
+      items: [{ productId: 'prod_desk_lamp', quantity: 3 }],
+    });
+
+    // The NEWER quote answers first...
+    pending[1]?.(jsonResponse(200, quoteWithTotal(88200)));
+    expect(await screen.findByText('£882.00')).toBeInTheDocument();
+    // ...and the older one arrives late.
+    pending[0]?.(jsonResponse(200, quoteWithTotal(11111)));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(screen.getByText('£882.00')).toBeInTheDocument();
+    expect(screen.queryByText('£111.11')).not.toBeInTheDocument();
+  });
+
+  it('asks for one quote after several quick changes (debounce)', async () => {
+    const calls = stubApi(() => undefined);
+    renderCheckout(LAMP);
+    await placeOrderButton();
+    const before = calls.filter(isQuote).length;
+
+    const plus = screen.getByRole('button', { name: 'Increase quantity of Desk Lamp' });
+    await userEvent.click(plus);
+    await userEvent.click(plus);
+    await userEvent.click(plus);
+    await placeOrderButton();
+
+    const after = calls.filter(isQuote).slice(before);
+    expect(after).toHaveLength(1);
+    expect(after[0]?.body).toMatchObject({ items: [{ productId: 'prod_desk_lamp', quantity: 5 }] });
+  });
+
+  it('links to the shop when the basket is empty and asks for no quote', async () => {
+    const calls = stubApi(() => undefined);
+    renderCheckout([]);
+
+    expect(await screen.findByText(/basket is empty/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /shop/i })).toHaveAttribute('href', '/');
+    expect(calls.filter(isQuote)).toHaveLength(0);
+  });
+});
