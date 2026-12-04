@@ -41,9 +41,11 @@ const ROUTES: Routes = {
       !Number.isNaN(Date.parse(expiresAt))
         ? { orderId, expiresAt }
         : null,
-    // The delay is measured on this process's clock and only decides when the
-    // job wakes up. Whether the order expires is decided on the database
-    // clock; a job that wakes early is retried (see ExpiryProcessor).
+    // `now` is the database clock, the one `expiresAt` was set on, so the
+    // delay is the time really left even when this process's clock is wrong;
+    // BullMQ counts a delay from the moment the job is added. The delay only
+    // decides when the job wakes up: whether the order expires is decided in
+    // the database, and a job that wakes early is retried (see ExpiryProcessor).
     route: ({ orderId, expiresAt }, _config, now) => ({
       queue: QUEUE.orderExpiry,
       name: 'expire-order',
@@ -86,6 +88,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 export function routeOutboxEvent(
   event: { type: string; payload: unknown },
   config: RouteConfig,
+  /** The database clock; see ONE CLOCK in orders/payment-deadline.ts. */
   now: Date,
 ): JobRoute | null {
   if (!Object.hasOwn(ROUTES, event.type) || !isRecord(event.payload)) return null;

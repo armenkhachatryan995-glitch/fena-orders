@@ -15,7 +15,24 @@ import type { DbClient } from '../prisma/db-client';
  * the loser waits, re-checks `paymentStatus` and matches nothing. `now()` is
  * the start time of the transaction, so every statement of one transaction
  * sees the same moment.
+ *
+ * Everything derived from the deadline uses the same clock through
+ * `databaseNow`: the `secondsUntilExpiry` and `availableActions` of an order
+ * response, and the delay of the expiry job. An instance whose own clock is
+ * wrong therefore still tells the client what the database will decide.
  */
+
+/**
+ * The current time on the database clock. Inside a transaction this is the
+ * moment the transaction started, the same `now()` the deadline was set from
+ * and the pay and expire conditions compare with. Outside one it is the start
+ * of this statement, which is the present. `now()` rather than
+ * `clock_timestamp()`: one definition of "now" for every deadline decision.
+ */
+export async function databaseNow(db: DbClient): Promise<Date> {
+  const [{ now }] = await db.$queryRaw<[{ now: Date }]>`SELECT now() AS "now"`;
+  return now;
+}
 
 export interface PaidOrder {
   customerId: string;

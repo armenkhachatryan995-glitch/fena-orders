@@ -151,7 +151,10 @@ export class OrderDto {
   })
   availableActions!: OrderAction[];
 
-  /** `now` decides the time-dependent fields; pass one value per request. */
+  /**
+   * `now` decides the time-dependent fields. Pass the database clock
+   * (`databaseNow`), never `new Date()`: see ONE CLOCK in payment-deadline.ts.
+   */
   static fromRow(row: OrderDetailRow, now: Date): OrderDto {
     const { couponCode, couponPercentage, couponCategory, ...order } = row;
     return {

@@ -10,6 +10,7 @@ import { Prisma } from '@prisma/client';
 import type { Queue } from 'bullmq';
 import { PollingLoop } from '../common/polling-loop';
 import { ENV, type Env } from '../config/config.module';
+import { databaseNow } from '../orders/payment-deadline';
 import { PrismaService } from '../prisma/prisma.service';
 import { WRITE_TRANSACTION_OPTIONS } from '../prisma/write-transaction';
 import { QUEUE, type QueueName } from '../queues/queue-names';
@@ -88,9 +89,16 @@ export class OutboxRelayService implements OnApplicationBootstrap, OnModuleDestr
           LIMIT ${batchSize}
           FOR UPDATE SKIP LOCKED`;
 
+        if (rows.length === 0) return 0;
+
+        // One clock: delays are measured from the database's "now" (the start
+        // of this transaction), not from this worker's clock. A job is added
+        // a few milliseconds after that moment and so wakes that much late,
+        // which is harmless: the deadline itself is enforced in the database.
+        const now = await databaseNow(tx);
         const published: string[] = [];
         for (const row of rows) {
-          if (await this.publish(row)) published.push(row.id);
+          if (await this.publish(row, now)) published.push(row.id);
         }
         if (published.length > 0) {
           await tx.$executeRaw`
@@ -108,8 +116,8 @@ export class OutboxRelayService implements OnApplicationBootstrap, OnModuleDestr
     while ((await this.tick()) === BATCH_SIZE);
   }
 
-  private async publish(row: OutboxRow): Promise<boolean> {
-    const route = routeOutboxEvent(row, this.routeConfig, new Date());
+  private async publish(row: OutboxRow, now: Date): Promise<boolean> {
+    const route = routeOutboxEvent(row, this.routeConfig, now);
     if (!route) {
       this.logger.error(
         `Outbox event ${row.id} of type "${row.type}" has no route; left unpublished`,

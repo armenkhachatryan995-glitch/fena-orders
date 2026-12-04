@@ -6,6 +6,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import type { OrderListDto } from './dto/list-orders.dto';
 import { OrderDto } from './dto/order-response';
 import { ORDER_DETAIL_SELECT } from './order-detail-select';
+import { databaseNow } from './payment-deadline';
 
 /** Read side of orders. */
 @Injectable()
@@ -54,6 +55,9 @@ export class OrderQueryService {
     if (!row) {
       throw new DomainError('ORDER_NOT_FOUND', 'Order not found', HttpStatus.NOT_FOUND);
     }
-    return OrderDto.fromRow(row, new Date());
+    // The database clock, read after the row: "now" is then never earlier than
+    // the state it is compared with, so an order whose deadline passed while
+    // it was being read is not shown as payable.
+    return OrderDto.fromRow(row, await databaseNow(this.prisma));
   }
 }

@@ -1,7 +1,8 @@
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { createTestApp } from './helpers/app';
-import { closeDb, db, resetDb } from './helpers/db';
+import { restoreAppClock, shiftAppClock } from './helpers/clock';
+import { closeDb, db, dbNow as dbClock, resetDb } from './helpers/db';
 import { TEST_ENV } from './helpers/test-env';
 
 describe('POST /orders', () => {
@@ -29,10 +30,7 @@ describe('POST /orders', () => {
   };
   const item = (productId: string, quantity = 1) => ({ productId, quantity });
   /** The database clock in milliseconds: the clock that decides payment and expiry. */
-  const dbNow = async () => {
-    const [row] = await db.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS now`;
-    return row!.now.getTime();
-  };
+  const dbNow = async () => (await dbClock()).getTime();
   const stockOf = async (id: string) =>
     (await db.product.findUniqueOrThrow({ where: { id } })).inStock;
   const coupon = (customerId: string, code: string) =>
@@ -110,12 +108,12 @@ describe('POST /orders', () => {
     it('takes expiresAt from the database clock, not from the clock of the API instance', async () => {
       const before = await dbNow();
       // This instance believes it is a day earlier than the database does.
-      const skewed = jest.spyOn(Date, 'now').mockImplementation(() => before - 86_400_000);
+      shiftAppClock(-86_400_000);
       const response = await (async () => {
         try {
           return await create(aliceBasket);
         } finally {
-          skewed.mockRestore();
+          restoreAppClock();
         }
       })();
       const after = await dbNow();

@@ -1,7 +1,8 @@
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { createTestApp } from './helpers/app';
-import { closeDb, db, resetDb } from './helpers/db';
+import { closeDb, db, dbNow, resetDb } from './helpers/db';
+import { setDeadline } from './helpers/orders';
 
 describe('reading orders', () => {
   let app: INestApplication;
@@ -31,7 +32,8 @@ describe('reading orders', () => {
     expect(response.status).toBe(201);
     return response.body as { id: string; expiresAt: string; [field: string]: unknown };
   };
-  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+  /** On the database clock, like every time in these tests. */
+  const minutesAgo = (minutes: number) => dbNow(-minutes * 60_000);
 
   describe('GET /orders', () => {
     const list = (query: Record<string, string | number>) => get('/orders').query(query);
@@ -44,8 +46,13 @@ describe('reading orders', () => {
       ]);
       const newest = await place('alice@example.test', [item('prod_desk_lamp', 2)]);
       await place('emma@example.test', [item('prod_headphones')]);
-      // Explicit, distinct creation times: the order of the list is not left to timing.
-      const created = { [oldest.id]: minutesAgo(30), [middle.id]: minutesAgo(20) };
+      // Explicit, distinct creation times: the order of the list is not left to
+      // timing, nor to which clock (Prisma's or the database's) stamped a row.
+      const created = {
+        [oldest.id]: await minutesAgo(30),
+        [middle.id]: await minutesAgo(20),
+        [newest.id]: await minutesAgo(10),
+      };
       for (const [id, createdAt] of Object.entries(created)) {
         await db.order.update({ where: { id }, data: { createdAt } });
       }
@@ -92,7 +99,7 @@ describe('reading orders', () => {
       const order = await place('alice@example.test', [item('prod_headphones')]);
       await db.order.update({
         where: { id: order.id },
-        data: { status: 'confirmed', paymentStatus: 'paid', paidAt: new Date() },
+        data: { status: 'confirmed', paymentStatus: 'paid', paidAt: await dbNow() },
       });
 
       const response = await list({ email: 'alice@example.test' });
@@ -127,8 +134,9 @@ describe('reading orders', () => {
 
     describe('pagination', () => {
       /** 25 orders for Emma, one minute apart; `seq` 1 is the newest. */
-      const seedOrders = () =>
-        db.order.createMany({
+      const seedOrders = async () => {
+        const now = (await dbNow()).getTime();
+        await db.order.createMany({
           data: Array.from({ length: 25 }, (_, i) => ({
             customerId: 'cus_emma',
             currency: 'GBP' as const,
@@ -138,12 +146,13 @@ describe('reading orders', () => {
             discountMinor: 0,
             vatMinor: 200,
             totalMinor: 1200 + (i + 1),
-            expiresAt: new Date(Date.now() + 600_000),
+            expiresAt: new Date(now + 600_000),
             idempotencyKey: `seeded-order-${i + 1}`,
             requestHash: 'not-used',
-            createdAt: minutesAgo(i + 1),
+            createdAt: new Date(now - (i + 1) * 60_000),
           })),
         });
+      };
       const totals = (body: { data: { totalMinor: number }[] }) =>
         body.data.map((row) => row.totalMinor - 1200);
 
@@ -236,10 +245,7 @@ describe('reading orders', () => {
 
     it('offers no action for a pending order past its expiry, before the expiry job ran', async () => {
       const created = await place('alice@example.test', basket);
-      await db.order.update({
-        where: { id: created.id },
-        data: { expiresAt: new Date(Date.now() - 1000) },
-      });
+      await setDeadline(created.id, -1_000);
 
       const response = await get(`/orders/${created.id}`);
 
@@ -252,7 +258,7 @@ describe('reading orders', () => {
 
     it('offers refund for a paid order and shows payment attempts and the email state', async () => {
       const created = await place('alice@example.test', basket);
-      const paidAt = minutesAgo(1);
+      const paidAt = await minutesAgo(1);
       await db.order.update({
         where: { id: created.id },
         data: { status: 'confirmed', paymentStatus: 'paid', paidAt },
@@ -264,7 +270,7 @@ describe('reading orders', () => {
             outcome: 'failed',
             failureReason: 'Simulated decline',
             idempotencyKey: 'attempt-1',
-            createdAt: minutesAgo(2),
+            createdAt: await minutesAgo(2),
           },
           {
             orderId: created.id,
@@ -333,10 +339,10 @@ describe('reading orders', () => {
 
     it('shows the refund and offers no action while it is pending', async () => {
       const created = await place('alice@example.test', basket);
-      const requestedAt = minutesAgo(1);
+      const requestedAt = await minutesAgo(1);
       await db.order.update({
         where: { id: created.id },
-        data: { status: 'confirmed', paymentStatus: 'refund_pending', paidAt: minutesAgo(5) },
+        data: { status: 'confirmed', paymentStatus: 'refund_pending', paidAt: await minutesAgo(5) },
       });
       // Table 34900 + VAT 6980; cables 3735 + VAT 747: total 46362.
       await db.refund.create({

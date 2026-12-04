@@ -16,6 +16,18 @@ export async function resetDb(): Promise<void> {
   await seed(db);
 }
 
+/**
+ * The moment `offsetMs` from now on the database clock. Tests take "now" from
+ * here, never from the host: the two clocks can be minutes apart (a Docker VM
+ * falls behind after the laptop sleeps), and the database clock is the one
+ * that decides deadlines.
+ */
+export async function dbNow(offsetMs = 0): Promise<Date> {
+  const [row] = await db.$queryRaw<[{ now: Date }]>`
+    SELECT now() + ${offsetMs}::int * interval '1 millisecond' AS "now"`;
+  return row.now;
+}
+
 export async function closeDb(): Promise<void> {
   await db.$disconnect();
 }

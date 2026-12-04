@@ -4,7 +4,8 @@ import { Prisma } from '@prisma/client';
 import type { Queue } from 'bullmq';
 import { OutboxRelayService } from '../src/outbox/outbox-relay.service';
 import { QUEUE } from '../src/queues/queue-names';
-import { closeDb, db, resetDb } from './helpers/db';
+import { restoreAppClock, shiftAppClock } from './helpers/clock';
+import { closeDb, db, dbNow, resetDb } from './helpers/db';
 import { closeQueues, resetQueues, testQueues, waitFor } from './helpers/queues';
 import { createTestWorker } from './helpers/worker';
 
@@ -30,6 +31,7 @@ describe('outbox relay', () => {
   });
 
   afterEach(() => {
+    restoreAppClock();
     jest.restoreAllMocks();
   });
 
@@ -40,16 +42,17 @@ describe('outbox relay', () => {
   });
 
   const newOrderId = () => `00000000-0000-4000-8000-${String(++orderCounter).padStart(12, '0')}`;
-  const inTenMinutes = () => new Date(Date.now() + 600_000).toISOString();
 
   /** Inserts `order.created` events, oldest first, and returns their order ids. */
   const addCreatedEvents = async (count: number): Promise<string[]> => {
     const orderIds = Array.from({ length: count }, newOrderId);
-    const base = Date.now() - count * 1_000;
+    // Both times on the database clock: the relay measures the delay on it.
+    const expiresAt = (await dbNow(600_000)).toISOString();
+    const base = (await dbNow(-count * 1_000)).getTime();
     await db.outboxEvent.createMany({
       data: orderIds.map((orderId, index) => ({
         type: 'order.created',
-        payload: { orderId, expiresAt: inTenMinutes() },
+        payload: { orderId, expiresAt },
         createdAt: new Date(base + index * 1_000),
       })),
     });
@@ -79,6 +82,23 @@ describe('outbox relay', () => {
     const row = await db.outboxEvent.findFirstOrThrow();
     expect(row.publishedAt).toBeInstanceOf(Date);
   });
+
+  it.each([
+    ['ahead', 3_600_000],
+    ['behind', -3_600_000],
+  ])(
+    'measures the delay on the database clock when the worker clock is an hour %s',
+    async (_label, offset) => {
+      const [orderId] = await addCreatedEvents(1);
+      shiftAppClock(offset);
+
+      await expect(relay.tick()).resolves.toBe(1);
+
+      const job = await testQueues()[QUEUE.orderExpiry].getJob(`expire-${orderId}`);
+      expect(job?.opts.delay).toBeGreaterThan(590_000);
+      expect(job?.opts.delay).toBeLessThanOrEqual(600_000);
+    },
+  );
 
   it('routes order.paid and refund.requested to their queues', async () => {
     const orderId = newOrderId();

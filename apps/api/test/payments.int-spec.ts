@@ -2,7 +2,8 @@ import { type AddressInfo, type Server, createServer } from 'node:net';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { createTestApp } from './helpers/app';
-import { closeDb, db, resetDb } from './helpers/db';
+import { closeDb, db, dbNow, resetDb } from './helpers/db';
+import { setDeadline } from './helpers/orders';
 
 describe('POST /orders/:id/payments', () => {
   let app: INestApplication;
@@ -57,12 +58,11 @@ describe('POST /orders/:id/payments', () => {
   };
   const customer = (id: string) => db.customer.findUniqueOrThrow({ where: { id } });
   const paidEvents = () => db.outboxEvent.findMany({ where: { type: 'order.paid' } });
-  const minutesFromNow = (minutes: number) => new Date(Date.now() + minutes * 60_000);
 
   describe('a successful payment', () => {
     it('answers 201 with the paid, confirmed order and the attempt', async () => {
       const order = await place();
-      const before = Date.now();
+      const before = (await dbNow()).getTime();
 
       const response = await pay(order.id, 'succeed');
 
@@ -82,9 +82,11 @@ describe('POST /orders/:id/payments', () => {
         emails: [{ type: 'order_confirmation', status: 'pending', attempts: 0, sentAt: null }],
         availableActions: ['refund'],
       });
-      // paidAt comes from the database clock; allow the clocks a few seconds apart.
+      // paidAt comes from the database clock, and so do the bounds; the column
+      // rounds to a millisecond, hence the 1 ms of slack.
       const paidAt = new Date(response.body.order.paidAt as string).getTime();
-      expect(Math.abs(paidAt - before)).toBeLessThan(10_000);
+      expect(paidAt).toBeGreaterThanOrEqual(before - 1);
+      expect(paidAt).toBeLessThanOrEqual((await dbNow()).getTime() + 1);
     });
 
     it('returns the order in the same shape as GET /orders/:id', async () => {
@@ -285,7 +287,7 @@ describe('POST /orders/:id/payments', () => {
       'answers 409 ORDER_EXPIRED after expiresAt even while still pending (%s)',
       async (outcome) => {
         const order = await place();
-        await db.order.update({ where: { id: order.id }, data: { expiresAt: minutesFromNow(-1) } });
+        await setDeadline(order.id, -60_000);
 
         const response = await pay(order.id, outcome);
 
@@ -303,8 +305,9 @@ describe('POST /orders/:id/payments', () => {
         const order = await place();
         await db.order.update({
           where: { id: order.id },
-          data: { paymentStatus: 'expired', status: 'cancelled', expiresAt: minutesFromNow(-1) },
+          data: { paymentStatus: 'expired', status: 'cancelled' },
         });
+        await setDeadline(order.id, -60_000);
 
         const response = await pay(order.id, outcome);
 
@@ -405,7 +408,7 @@ describe('POST /orders/:id/payments', () => {
       const order = await place();
       const key = newKey();
       const first = await pay(order.id, 'fail', key);
-      await db.order.update({ where: { id: order.id }, data: { expiresAt: minutesFromNow(-1) } });
+      await setDeadline(order.id, -60_000);
 
       const second = await pay(order.id, 'fail', key);
 
