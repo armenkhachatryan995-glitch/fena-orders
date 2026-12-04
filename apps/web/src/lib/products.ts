@@ -7,8 +7,12 @@ import { MAX_QUANTITY } from '../hooks/useBasket';
  * stock again when it quotes and when it creates the order.
  */
 export function maxQuantity(product: Product): number {
-  // On backorder there is no stock to run out of; otherwise stop at the stock.
-  return product.backorder ? MAX_QUANTITY : Math.min(product.inStock, MAX_QUANTITY);
+  // The same rule as the server (canFulfil in the API): stock limits the
+  // quantity only when the product cannot be backordered. `backorder` would be
+  // the wrong field here: it is false while a backorder product still has
+  // stock, and the stepper would then stop at that stock although the server
+  // accepts more. The API's limit per product and order always applies.
+  return product.backorderAllowed ? MAX_QUANTITY : Math.min(product.inStock, MAX_QUANTITY);
 }
 
 /** `12 in stock`, or that it ships later, or why it cannot be ordered. */

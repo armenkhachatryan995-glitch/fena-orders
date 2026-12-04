@@ -101,6 +101,9 @@ export class CatalogService {
           priceMinor,
           inStock: product.inStock,
           backorder: available && product.inStock <= 0,
+          // The rule itself, not today's state: a client needs it to know
+          // whether `inStock` limits the quantity (see canFulfil).
+          backorderAllowed: product.allowSellingWhenOutOfStock,
           orderable: priceMinor !== null && available,
           reason:
             priceMinor === null

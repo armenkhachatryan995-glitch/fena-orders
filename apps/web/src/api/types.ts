@@ -38,6 +38,8 @@ export interface Product {
   inStock: number;
   /** Out of stock but still sold (ships later). */
   backorder: boolean;
+  /** Sold beyond its stock, with or without stock now. When false, `inStock` limits the quantity. */
+  backorderAllowed: boolean;
   orderable: boolean;
   reason: ProductNotOrderableReason | null;
 }

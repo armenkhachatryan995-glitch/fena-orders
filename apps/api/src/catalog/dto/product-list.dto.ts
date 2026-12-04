@@ -34,6 +34,13 @@ export class ProductDto {
   @ApiProperty({ description: 'True when out of stock but still sold (ships later).' })
   backorder!: boolean;
 
+  @ApiProperty({
+    description:
+      'True when the product is sold beyond its stock, whether or not it has stock now. ' +
+      'When false, the quantity of an order is limited by `inStock`.',
+  })
+  backorderAllowed!: boolean;
+
   @ApiProperty()
   orderable!: boolean;
 

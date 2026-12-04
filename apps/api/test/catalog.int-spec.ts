@@ -159,6 +159,7 @@ describe('catalog', () => {
         priceMinor: 9999,
         inStock: 30,
         backorder: false,
+        backorderAllowed: false,
         orderable: true,
         reason: null,
       });
@@ -207,6 +208,27 @@ describe('catalog', () => {
         backorder: true,
         orderable: true,
         reason: null,
+      });
+    });
+
+    it('says that a product can be backordered also while it still has stock', async () => {
+      // `backorder` only says "sold out but still sold". A client that limits
+      // the quantity needs the rule itself: with stock 3 it must not stop at 3.
+      await db.product.update({
+        where: { id: 'prod_backorder_bookshelf' },
+        data: { inStock: 3 },
+      });
+
+      const response = await products('brian@example.test');
+
+      expect(byId(response.body, 'prod_backorder_bookshelf')).toMatchObject({
+        inStock: 3,
+        backorder: false,
+        backorderAllowed: true,
+        orderable: true,
+      });
+      expect(byId(response.body, 'prod_soldout_monitor')).toMatchObject({
+        backorderAllowed: false,
       });
     });
 
