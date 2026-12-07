@@ -7,6 +7,13 @@ import { PrismaService } from '../prisma/prisma.service';
 import { RefundProcessingService } from './refund-processing.service';
 
 const BATCH_SIZE = 100;
+/**
+ * Age at which the sweep completes a refund that is still pending: well above
+ * what the refund job needs when all is well (5 attempts of
+ * REFUND_SIMULATED_DELAY_MS each, plus 1+2+4+8 s of backoff between them), so
+ * that the sweep only acts when the job is lost or has given up.
+ */
+export const REFUND_SWEEP_AFTER_SECONDS = 120;
 
 /**
  * Safety net for the refund job. The outbox guarantees that the job reaches
@@ -39,7 +46,7 @@ export class RefundSweep extends PollingHost {
       this.prisma.$queryRaw<{ orderId: string }[]>`
         SELECT "orderId" FROM "Refund"
         WHERE "status" = 'pending'
-          AND "requestedAt" <= now() - ${this.env.REFUND_SWEEP_AFTER_SECONDS}::int * interval '1 second'
+          AND "requestedAt" <= now() - ${REFUND_SWEEP_AFTER_SECONDS}::int * interval '1 second'
           AND "orderId" <> ALL(${skipped}::text[])
         ORDER BY "requestedAt"
         LIMIT ${batchSize}`.then((rows) => rows.map(({ orderId }) => orderId)),
@@ -53,7 +60,7 @@ export class RefundSweep extends PollingHost {
   constructor(
     private readonly prisma: PrismaService,
     private readonly processing: RefundProcessingService,
-    @Inject(ENV) private readonly env: Env,
+    @Inject(ENV) env: Env,
   ) {
     super(RefundSweep.name, env.REFUND_SWEEP_SECONDS * 1_000, 'Refund sweep failed');
   }

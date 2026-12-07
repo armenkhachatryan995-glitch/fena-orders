@@ -14,7 +14,7 @@ import * as outboxEvents from '../src/outbox/outbox-events';
 import { QUEUE } from '../src/queues/queue-names';
 import { RefundProcessingService } from '../src/refunds/refund-processing.service';
 import { RefundProcessor } from '../src/refunds/refund.processor';
-import { RefundSweep } from '../src/refunds/refund.sweep';
+import { REFUND_SWEEP_AFTER_SECONDS, RefundSweep } from '../src/refunds/refund.sweep';
 import { createTestApp } from './helpers/app';
 import { closeDb, db, dbNow, resetDb } from './helpers/db';
 import { releaseTogether } from './helpers/locks';
@@ -27,8 +27,6 @@ import { createTestWorker } from './helpers/worker';
 /** Seed stock of the two products every test order contains. */
 const OAK_TABLE_STOCK = 12;
 const HEADPHONES_STOCK = 30;
-/** REFUND_SWEEP_AFTER_SECONDS of the test environment (test/helpers/test-env.ts). */
-const SWEEP_AFTER_SECONDS = 120;
 
 describe('refunds', () => {
   let app: INestApplication;
@@ -129,7 +127,7 @@ describe('refunds', () => {
     if (updated !== 1) throw new Error(`Order ${orderId} has no refund`);
   };
   /** A refund that has been pending for far longer than the sweep allows. */
-  const placeStaleRefund = async (seconds = SWEEP_AFTER_SECONDS * 2, coupon = true) => {
+  const placeStaleRefund = async (seconds = REFUND_SWEEP_AFTER_SECONDS * 2, coupon = true) => {
     const orderId = await placePayAndRequestRefund({ coupon });
     await ageRefund(orderId, seconds);
     return orderId;
@@ -390,7 +388,7 @@ describe('refunds', () => {
       // Redis is wiped. The outbox row is published, so the relay is done
       // with it: from here on nothing but the sweep knows about the refund.
       await resetQueues();
-      await ageRefund(orderId, SWEEP_AFTER_SECONDS + 1);
+      await ageRefund(orderId, REFUND_SWEEP_AFTER_SECONDS + 1);
 
       await expect(sweep.sweep()).resolves.toEqual({ selected: 1, completed: 1 });
 
@@ -409,7 +407,7 @@ describe('refunds', () => {
       // One just requested, one a little younger than the threshold: both are
       // still the job's to complete.
       const fresh = await placePayAndRequestRefund();
-      const young = await placeStaleRefund(SWEEP_AFTER_SECONDS - 30, false);
+      const young = await placeStaleRefund(REFUND_SWEEP_AFTER_SECONDS - 30, false);
 
       await expect(sweep.sweep()).resolves.toEqual({ selected: 0, completed: 0 });
 
@@ -441,9 +439,9 @@ describe('refunds', () => {
     });
 
     it('takes the longest pending refunds first, up to its batch size', async () => {
-      const recent = await placeStaleRefund(SWEEP_AFTER_SECONDS + 10);
-      const oldest = await placeStaleRefund(SWEEP_AFTER_SECONDS + 600, false);
-      const older = await placeStaleRefund(SWEEP_AFTER_SECONDS + 300, false);
+      const recent = await placeStaleRefund(REFUND_SWEEP_AFTER_SECONDS + 10);
+      const oldest = await placeStaleRefund(REFUND_SWEEP_AFTER_SECONDS + 600, false);
+      const older = await placeStaleRefund(REFUND_SWEEP_AFTER_SECONDS + 300, false);
 
       await expect(sweep.sweep(2)).resolves.toEqual({ selected: 2, completed: 2 });
 
@@ -453,8 +451,8 @@ describe('refunds', () => {
     });
 
     it('carries on and reports it when one refund cannot be completed', async () => {
-      const broken = await placeStaleRefund(SWEEP_AFTER_SECONDS + 600);
-      const healthy = await placeStaleRefund(SWEEP_AFTER_SECONDS + 10, false);
+      const broken = await placeStaleRefund(REFUND_SWEEP_AFTER_SECONDS + 600);
+      const healthy = await placeStaleRefund(REFUND_SWEEP_AFTER_SECONDS + 10, false);
       // The state `complete` refuses to paper over: a pending refund on an
       // order that is not `refund_pending`.
       await db.order.update({ where: { id: broken }, data: { paymentStatus: 'paid' } });
@@ -489,7 +487,7 @@ describe('refunds', () => {
 
     it('steps over a full batch of older refunds that keep failing to reach a newer one', async () => {
       const poison = new Set(
-        await insertOverdueOrders(100, SWEEP_AFTER_SECONDS * 10, { withRefund: true }),
+        await insertOverdueOrders(100, REFUND_SWEEP_AFTER_SECONDS * 10, { withRefund: true }),
       );
       const healthy = await placeStaleRefund();
       const realComplete = processing.complete.bind(processing);
@@ -573,7 +571,7 @@ describe('refunds', () => {
           );
           expect((await order(orderId)).paymentStatus).toBe('refund_pending');
 
-          await ageRefund(orderId, SWEEP_AFTER_SECONDS + 1);
+          await ageRefund(orderId, REFUND_SWEEP_AFTER_SECONDS + 1);
           await expect(started.get(RefundSweep).sweep()).resolves.toEqual({
             selected: 1,
             completed: 1,

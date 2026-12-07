@@ -17,11 +17,8 @@ export const TEST_ENV = {
   EMAIL_MAX_ATTEMPTS: '3',
   EMAIL_BACKOFF_MS: '0',
   EMAIL_SWEEP_SECONDS: '60',
-  EMAIL_SWEEP_AFTER_SECONDS: '300',
-  EMAIL_GIVE_UP_AFTER_SECONDS: '86400',
   REFUND_SIMULATED_DELAY_MS: '0',
   REFUND_SWEEP_SECONDS: '60',
-  REFUND_SWEEP_AFTER_SECONDS: '120',
   ENABLE_SYSTEM_TOOLS: 'true',
   // Not the default, so a test can tell the value really comes from here.
   MAILPIT_UI_URL: 'http://localhost:18025',

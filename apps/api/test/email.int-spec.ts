@@ -8,7 +8,11 @@ import { loadEnv } from '../src/config/env';
 import { EmailRetryModule } from '../src/notifications/email-retry.module';
 import { EmailRetryService } from '../src/notifications/email-retry.service';
 import { EmailProcessor } from '../src/notifications/email.processor';
-import { EmailSweep } from '../src/notifications/email.sweep';
+import {
+  EMAIL_GIVE_UP_AFTER_SECONDS,
+  EMAIL_SWEEP_AFTER_SECONDS,
+  EmailSweep,
+} from '../src/notifications/email.sweep';
 import { MAILER, type MailMessage } from '../src/notifications/mailer';
 import { EMAIL_FAILURE_MODE_SETTING } from '../src/notifications/email-types';
 import {
@@ -29,9 +33,6 @@ import { createTestWorker } from './helpers/worker';
 
 /** EMAIL_MAX_ATTEMPTS of the test environment (test/helpers/test-env.ts). */
 const MAX_ATTEMPTS = 3;
-/** EMAIL_SWEEP_AFTER_SECONDS and EMAIL_GIVE_UP_AFTER_SECONDS of the test environment. */
-const SWEEP_AFTER_SECONDS = 300;
-const GIVE_UP_AFTER_SECONDS = 86_400;
 
 describe('order confirmation email', () => {
   let app: INestApplication;
@@ -935,7 +936,7 @@ describe('order confirmation email', () => {
      * A paid order whose email job never reached Redis or was lost there:
      * the notification is `pending` and nothing is behind it.
      */
-    const placeOrphan = async (idleSeconds = SWEEP_AFTER_SECONDS * 2, coupon = true) => {
+    const placeOrphan = async (idleSeconds = EMAIL_SWEEP_AFTER_SECONDS * 2, coupon = true) => {
       const orderId = await placeAndPay({ coupon });
       await db.outboxEvent.deleteMany();
       await age(orderId, idleSeconds);
@@ -957,7 +958,7 @@ describe('order confirmation email', () => {
     it('sends a failed email by itself once the mail server is back and the email has been idle long enough', async () => {
       const orderId = await placeFailed();
       mailer.recover();
-      await age(orderId, SWEEP_AFTER_SECONDS + 1);
+      await age(orderId, EMAIL_SWEEP_AFTER_SECONDS + 1);
 
       await expect(sweep.sweep()).resolves.toEqual({ taken: 1, queued: 1 });
 
@@ -978,7 +979,7 @@ describe('order confirmation email', () => {
       // Redis is wiped. The outbox row is published, so the relay is done
       // with it: from here on nothing but the sweep knows about the email.
       await resetQueues();
-      await age(orderId, SWEEP_AFTER_SECONDS + 1);
+      await age(orderId, EMAIL_SWEEP_AFTER_SECONDS + 1);
 
       await expect(sweep.sweep()).resolves.toEqual({ taken: 1, queued: 1 });
 
@@ -993,10 +994,10 @@ describe('order confirmation email', () => {
     });
 
     it('leaves an email alone until it has been idle long enough, and a sent one for ever', async () => {
-      const young = await placeOrphan(SWEEP_AFTER_SECONDS - 30);
+      const young = await placeOrphan(EMAIL_SWEEP_AFTER_SECONDS - 30);
       const sent = await placeAndPay({ coupon: false });
       await worker.get(NotificationsService).sendOrderConfirmation(sent);
-      await age(sent, SWEEP_AFTER_SECONDS * 2);
+      await age(sent, EMAIL_SWEEP_AFTER_SECONDS * 2);
 
       await expect(sweep.sweep()).resolves.toEqual({ taken: 0, queued: 0 });
 
@@ -1008,7 +1009,7 @@ describe('order confirmation email', () => {
     it('queues nothing for an email whose job is still waiting, and looks again one idle period later', async () => {
       const orderId = await placeAndPay();
       await worker.get(OutboxRelayService).tick();
-      await age(orderId, SWEEP_AFTER_SECONDS + 1);
+      await age(orderId, EMAIL_SWEEP_AFTER_SECONDS + 1);
       const before = await dbNow();
 
       await expect(sweep.sweep()).resolves.toEqual({ taken: 1, queued: 0 });
@@ -1026,7 +1027,7 @@ describe('order confirmation email', () => {
       const orderId = await placeOrphan();
       const refunded = await request(app.getHttpServer()).post(`/orders/${orderId}/refund`);
       expect(refunded.status).toBe(202);
-      await age(orderId, SWEEP_AFTER_SECONDS * 2);
+      await age(orderId, EMAIL_SWEEP_AFTER_SECONDS * 2);
 
       await expect(sweep.sweep()).resolves.toEqual({ taken: 0, queued: 0 });
       expect(mailer.calls).toBe(0);
@@ -1045,7 +1046,7 @@ describe('order confirmation email', () => {
     it('gives up on an email older than the give-up age: it stays failed for a human', async () => {
       const orderId = await placeFailed();
       mailer.recover();
-      await age(orderId, SWEEP_AFTER_SECONDS + 1, GIVE_UP_AFTER_SECONDS + 1);
+      await age(orderId, EMAIL_SWEEP_AFTER_SECONDS + 1, EMAIL_GIVE_UP_AFTER_SECONDS + 1);
 
       await expect(sweep.sweep()).resolves.toEqual({ taken: 0, queued: 0 });
 
@@ -1055,7 +1056,7 @@ describe('order confirmation email', () => {
       });
       expect(mailer.sent).toHaveLength(0);
       // A minute younger and it is still retried.
-      await age(orderId, SWEEP_AFTER_SECONDS + 1, GIVE_UP_AFTER_SECONDS - 60);
+      await age(orderId, EMAIL_SWEEP_AFTER_SECONDS + 1, EMAIL_GIVE_UP_AFTER_SECONDS - 60);
       await expect(sweep.sweep()).resolves.toEqual({ taken: 1, queued: 1 });
       await waitForStatus(orderId, 'sent');
     });
@@ -1063,7 +1064,7 @@ describe('order confirmation email', () => {
     it('sends one email when two sweeps go for the same notification at the same moment', async () => {
       const orderId = await placeFailed();
       mailer.recover();
-      await age(orderId, SWEEP_AFTER_SECONDS + 1);
+      await age(orderId, EMAIL_SWEEP_AFTER_SECONDS + 1);
       const second = await another(false);
 
       // The row is held until both sweeps are waiting for it: both have found
@@ -1081,9 +1082,9 @@ describe('order confirmation email', () => {
     });
 
     it('takes the longest idle emails first, up to its batch size', async () => {
-      const recent = await placeOrphan(SWEEP_AFTER_SECONDS + 10);
-      const oldest = await placeOrphan(SWEEP_AFTER_SECONDS + 600, false);
-      const older = await placeOrphan(SWEEP_AFTER_SECONDS + 300, false);
+      const recent = await placeOrphan(EMAIL_SWEEP_AFTER_SECONDS + 10);
+      const oldest = await placeOrphan(EMAIL_SWEEP_AFTER_SECONDS + 600, false);
+      const older = await placeOrphan(EMAIL_SWEEP_AFTER_SECONDS + 300, false);
 
       await expect(sweep.sweep(2)).resolves.toEqual({ taken: 2, queued: 2 });
 
@@ -1093,8 +1094,8 @@ describe('order confirmation email', () => {
     });
 
     it('carries on and reports it when one email cannot be queued', async () => {
-      const broken = await placeOrphan(SWEEP_AFTER_SECONDS + 600);
-      const healthy = await placeOrphan(SWEEP_AFTER_SECONDS + 10, false);
+      const broken = await placeOrphan(EMAIL_SWEEP_AFTER_SECONDS + 600);
+      const healthy = await placeOrphan(EMAIL_SWEEP_AFTER_SECONDS + 10, false);
       const retry = worker.get(EmailRetryService);
       const realRetry = retry.retryFailed.bind(retry);
       jest

@@ -19,24 +19,8 @@ const envSchema = z.object({
   EMAIL_MAX_ATTEMPTS: positiveInt,
   EMAIL_BACKOFF_MS: nonNegativeInt,
   EMAIL_SWEEP_SECONDS: positiveInt,
-  /**
-   * How long an unsent email must have been left alone before the sweep queues
-   * it again. Keep it well above what one email job needs (EMAIL_MAX_ATTEMPTS
-   * sends with EMAIL_BACKOFF_MS doubling between them, about 30 s by default),
-   * so that the sweep only acts when the job has given up or is lost.
-   */
-  EMAIL_SWEEP_AFTER_SECONDS: positiveInt,
-  /** Age of an unsent email at which the sweep stops retrying it; see EmailSweep. */
-  EMAIL_GIVE_UP_AFTER_SECONDS: positiveInt,
   REFUND_SIMULATED_DELAY_MS: nonNegativeInt,
   REFUND_SWEEP_SECONDS: positiveInt,
-  /**
-   * Age at which the sweep completes a refund that is still pending. Keep it
-   * well above what the refund job needs when all is well (5 attempts of
-   * REFUND_SIMULATED_DELAY_MS each, plus 1+2+4+8 s of backoff between them),
-   * so that the sweep only acts when the job is lost or has given up.
-   */
-  REFUND_SWEEP_AFTER_SECONDS: positiveInt,
   ENABLE_SYSTEM_TOOLS: z.enum(['true', 'false']).transform((value) => value === 'true'),
   /**
    * Where a browser opens the fake inbox; the System page links to it. Only

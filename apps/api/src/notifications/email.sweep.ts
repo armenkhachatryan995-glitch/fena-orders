@@ -8,6 +8,15 @@ import { EmailRetryService } from './email-retry.service';
 import { ORDER_CONFIRMATION_EMAIL } from './email-types';
 
 const BATCH_SIZE = 100;
+/**
+ * How long an unsent email must have been left alone before the sweep queues
+ * it again: well above what one email job needs (EMAIL_MAX_ATTEMPTS sends
+ * with EMAIL_BACKOFF_MS doubling between them, about 30 s by default), so
+ * that the sweep only acts when the job has given up or is lost.
+ */
+export const EMAIL_SWEEP_AFTER_SECONDS = 300;
+/** Age of an unsent email at which the sweep stops retrying it (see below). */
+export const EMAIL_GIVE_UP_AFTER_SECONDS = 86_400;
 
 interface EmailSweepResult {
   /** Idle unsent emails this sweep took, at most the batch size. */
@@ -38,7 +47,7 @@ export class EmailSweep extends PollingHost {
   constructor(
     private readonly prisma: PrismaService,
     private readonly retry: EmailRetryService,
-    @Inject(ENV) private readonly env: Env,
+    @Inject(ENV) env: Env,
   ) {
     super(EmailSweep.name, env.EMAIL_SWEEP_SECONDS * 1_000, 'Email sweep failed');
   }
@@ -73,8 +82,8 @@ export class EmailSweep extends PollingHost {
           -- Not <> 'sent': an inequality cannot use the (status, lastActivityAt) index.
           AND "status" IN ('pending', 'failed')
           AND ("claimedUntil" IS NULL OR "claimedUntil" <= now())
-          AND "lastActivityAt" <= now() - ${this.env.EMAIL_SWEEP_AFTER_SECONDS}::int * interval '1 second'
-          AND "createdAt" > now() - ${this.env.EMAIL_GIVE_UP_AFTER_SECONDS}::int * interval '1 second'
+          AND "lastActivityAt" <= now() - ${EMAIL_SWEEP_AFTER_SECONDS}::int * interval '1 second'
+          AND "createdAt" > now() - ${EMAIL_GIVE_UP_AFTER_SECONDS}::int * interval '1 second'
           -- A refunded order gets no confirmation (see NotificationsService.claim).
           AND EXISTS (SELECT 1 FROM "Order" o
                       WHERE o."id" = "EmailNotification"."orderId" AND o."paymentStatus" = 'paid')
