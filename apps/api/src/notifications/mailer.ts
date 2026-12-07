@@ -24,7 +24,7 @@ export interface Mailer {
 /** Injection token: `@Inject(MAILER) mailer: Mailer`. Tests put a fake behind it. */
 export const MAILER = Symbol('MAILER');
 
-export interface SmtpConfig {
+interface SmtpConfig {
   host: string;
   port: number;
   from: string;
@@ -37,7 +37,7 @@ export interface SmtpConfig {
  * minutes. With them a dead server is a failed attempt within seconds, and
  * the job's backoff takes over.
  */
-export interface SmtpTimeouts {
+interface SmtpTimeouts {
   /** To open the TCP connection. */
   connectionMs: number;
   /** For the server's greeting after the connection is open. */
@@ -46,7 +46,7 @@ export interface SmtpTimeouts {
   socketMs: number;
 }
 
-export const SMTP_TIMEOUTS: SmtpTimeouts = {
+const SMTP_TIMEOUTS: SmtpTimeouts = {
   connectionMs: 5_000,
   greetingMs: 5_000,
   socketMs: 10_000,

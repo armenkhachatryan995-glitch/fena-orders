@@ -9,6 +9,7 @@ import {
 import { Prisma } from '@prisma/client';
 import type { Queue } from 'bullmq';
 import { asStack } from '../common/as-stack';
+import { LAST_ERROR_MAX_LENGTH } from '../common/last-error';
 import { PollingLoop } from '../common/polling-loop';
 import { TimeoutError, withTimeout } from '../common/with-timeout';
 import { ENV, type Env } from '../config/config.module';
@@ -32,9 +33,6 @@ const BATCH_SIZE = 50;
  * enqueued are still marked instead of rolled back.
  */
 const TICK_DATABASE_ROOM_MS = 10_000;
-
-/** Longest `lastError` kept on a row; the full error is in the log. */
-const LAST_ERROR_MAX_LENGTH = 500;
 
 /**
  * - `published`: the job was added.

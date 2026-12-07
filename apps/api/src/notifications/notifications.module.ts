@@ -24,6 +24,5 @@ import { NotificationsService } from './notifications.service';
     EmailProcessor,
     EmailSweep,
   ],
-  exports: [NotificationsService],
 })
 export class NotificationsModule {}

@@ -13,7 +13,7 @@ import { WRITE_TRANSACTION_OPTIONS } from '../prisma/write-transaction';
  */
 export type ExpiryOutcome = 'expired' | 'not_due' | 'not_pending' | 'not_found';
 
-export type ExpiryResult =
+type ExpiryResult =
   | { outcome: 'expired' | 'not_pending' | 'not_found' }
   /**
    * `remainingMs` is the time to the deadline measured on the database clock.

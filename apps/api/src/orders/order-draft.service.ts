@@ -11,14 +11,14 @@ import { PrismaService } from '../prisma/prisma.service';
 import { type NormalizedOrderInput, type OrderInput, normalizeOrderInput } from './order-input';
 import { type PricedLine, priceOrder } from './pricing';
 
-export interface DraftCoupon {
+interface DraftCoupon {
   id: string;
   code: string;
   discountPercentage: Prisma.Decimal;
   category: Category;
 }
 
-export interface DraftLine extends PricedLine {
+interface DraftLine extends PricedLine {
   /** Snapshot of the product name at pricing time. */
   productName: string;
   /** Stock as read while building the draft. Advisory: nothing is reserved. */

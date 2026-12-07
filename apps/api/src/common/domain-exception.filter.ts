@@ -10,7 +10,7 @@ import { Prisma } from '@prisma/client';
 import type { Response } from 'express';
 import { DomainError } from './domain-error';
 
-export interface ErrorBody {
+interface ErrorBody {
   error: { code: string; message: string; details?: unknown };
 }
 

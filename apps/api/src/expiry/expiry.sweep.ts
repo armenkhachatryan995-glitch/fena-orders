@@ -18,7 +18,7 @@ const BATCH_SIZE = 100;
  */
 const MAX_SKIPPED_PER_POLL = 1_000;
 
-export interface SweepResult {
+interface SweepResult {
   /** Overdue pending orders this sweep found, at most the batch size. */
   selected: number;
   /** How many of them this sweep expired itself. */

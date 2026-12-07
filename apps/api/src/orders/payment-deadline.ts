@@ -34,7 +34,7 @@ import type { DbClient } from '../prisma/db-client';
  * shown, never compared. test/clock-skew.int-spec.ts checks each one against `now()`.
  */
 
-export interface PaidOrder {
+interface PaidOrder {
   customerId: string;
   paidAt: Date;
 }
@@ -49,7 +49,7 @@ export async function markPaidIfPayable(tx: DbClient, orderId: string): Promise<
   return rows[0] ?? null;
 }
 
-export interface ExpiredOrder {
+interface ExpiredOrder {
   customerId: string;
 }
 

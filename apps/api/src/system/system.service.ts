@@ -5,7 +5,7 @@ import { DomainError } from '../common/domain-error';
 import { ENV, type Env } from '../config/config.module';
 import { TimeoutError, withTimeout } from '../common/with-timeout';
 import { type EmailRetryOutcome, EmailRetryService } from '../notifications/email-retry.service';
-import { EMAIL_FAILURE_MODE_SETTING } from '../notifications/email-types';
+import { EMAIL_FAILURE_MODE_SETTING, isEmailFailureModeOn } from '../notifications/email-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { QUEUE } from '../queues/queue-names';
 import {
@@ -53,7 +53,7 @@ export class SystemService {
 
   async overview(): Promise<SystemOverviewDto> {
     const [emailFailureMode, outbox, queues, emails] = await Promise.all([
-      this.emailFailureMode(),
+      isEmailFailureModeOn(this.prisma),
       this.outboxOverview(),
       this.queuesOverview(),
       this.recentEmails(),
@@ -108,13 +108,6 @@ export class SystemService {
         HttpStatus.CONFLICT,
       );
     }
-  }
-
-  private async emailFailureMode(): Promise<boolean> {
-    const setting = await this.prisma.systemSetting.findUnique({
-      where: { key: EMAIL_FAILURE_MODE_SETTING },
-    });
-    return setting?.value === 'on';
   }
 
   private async outboxOverview(): Promise<OutboxOverviewDto> {

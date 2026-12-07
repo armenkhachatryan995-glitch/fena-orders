@@ -1,3 +1,5 @@
+import type { DbClient } from '../prisma/db-client';
+
 /** `EmailNotification.type` of the confirmation a paid order gets. */
 export const ORDER_CONFIRMATION_EMAIL = 'order_confirmation';
 
@@ -6,6 +8,12 @@ export const ORDER_CONFIRMATION_EMAIL = 'order_confirmation';
  * fails on purpose so that retries can be watched.
  */
 export const EMAIL_FAILURE_MODE_SETTING = 'email_failure_mode';
+
+/** Whether the demo switch is on. Read before every send, so the switch works at once. */
+export async function isEmailFailureModeOn(db: DbClient): Promise<boolean> {
+  const setting = await db.systemSetting.findUnique({ where: { key: EMAIL_FAILURE_MODE_SETTING } });
+  return setting?.value === 'on';
+}
 
 /**
  * `lastError` of a confirmation that will never be sent because the order was

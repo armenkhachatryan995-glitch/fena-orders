@@ -6,8 +6,8 @@ export type OrderAction = (typeof ORDER_ACTIONS)[number];
 interface PaymentState {
   paymentStatus: PaymentStatus;
   expiresAt: Date;
-  /** Failed payment attempts so far; 0 when left out. */
-  failedPaymentAttempts?: number;
+  /** Failed payment attempts so far. */
+  failedPaymentAttempts: number;
 }
 
 /**
@@ -15,11 +15,11 @@ interface PaymentState {
  * pending order past it is not payable even if the expiry job has not run yet.
  * Nor is one that used up its failed attempts (MAX_FAILED_PAYMENT_ATTEMPTS).
  */
-export function isPayable(order: PaymentState, now: Date): boolean {
+function isPayable(order: PaymentState, now: Date): boolean {
   return (
     order.paymentStatus === 'pending' &&
     now < order.expiresAt &&
-    (order.failedPaymentAttempts ?? 0) < MAX_FAILED_PAYMENT_ATTEMPTS
+    order.failedPaymentAttempts < MAX_FAILED_PAYMENT_ATTEMPTS
   );
 }
 

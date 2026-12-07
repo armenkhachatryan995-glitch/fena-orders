@@ -9,6 +9,5 @@ import { OutboxRelayService } from './outbox-relay.service';
 @Module({
   imports: [QueuesModule],
   providers: [OutboxRelayService],
-  exports: [OutboxRelayService],
 })
 export class OutboxRelayModule {}

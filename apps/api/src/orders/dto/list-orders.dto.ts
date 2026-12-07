@@ -11,10 +11,10 @@ import { Type } from 'class-transformer';
 import { IsInt, IsOptional, Max, Min } from 'class-validator';
 import { EmailQueryDto } from '../../catalog/dto/email-query.dto';
 
-export const DEFAULT_PAGE_SIZE = 20;
-export const MAX_PAGE_SIZE = 100;
+const DEFAULT_PAGE_SIZE = 20;
+const MAX_PAGE_SIZE = 100;
 /** Keeps the SQL offset small enough to be meaningful (and inside an integer). */
-export const MAX_PAGE = 100_000;
+const MAX_PAGE = 100_000;
 
 export class ListOrdersQueryDto extends EmailQueryDto {
   @ApiPropertyOptional({ minimum: 1, maximum: MAX_PAGE, default: 1 })

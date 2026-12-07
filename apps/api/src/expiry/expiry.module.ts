@@ -9,6 +9,5 @@ import { ExpirySweep } from './expiry.sweep';
 @Module({
   imports: [StockModule, QueuesModule],
   providers: [ExpiryService, ExpiryProcessor, ExpirySweep],
-  exports: [ExpiryService],
 })
 export class ExpiryModule {}

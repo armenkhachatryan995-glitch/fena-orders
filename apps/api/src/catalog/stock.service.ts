@@ -3,7 +3,7 @@ import { DomainError } from '../common/domain-error';
 import type { DbClient } from '../prisma/db-client';
 import { byProductId } from './stock-lock-order';
 
-export interface StockLine {
+interface StockLine {
   productId: string;
   quantity: number;
 }

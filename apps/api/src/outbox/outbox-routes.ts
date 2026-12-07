@@ -3,7 +3,7 @@ import { QUEUE, type QueueName } from '../queues/queue-names';
 import type { OutboxEventType, OutboxPayloads } from './outbox.service';
 
 /** Where an outbox event goes: which queue, and the job to add there. */
-export interface JobRoute {
+interface JobRoute {
   queue: QueueName;
   name: string;
   data: Record<string, unknown>;

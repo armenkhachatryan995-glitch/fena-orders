@@ -1,13 +1,13 @@
 import type { Category } from '@fena/shared';
 
-export interface PricingLineInput {
+interface PricingLineInput {
   productId: string;
   unitPriceMinor: number;
   quantity: number;
   category: Category;
 }
 
-export interface PricingCoupon {
+interface PricingCoupon {
   /** Discount in basis points: 550 = 5.5%. An integer from 1 to 10000. */
   bps: number;
   /** null = applies to every line. */
@@ -22,7 +22,7 @@ export interface PricedLine extends PricingLineInput {
   totalMinor: number;
 }
 
-export interface PricedOrder<L extends PricingLineInput = PricingLineInput> {
+interface PricedOrder<L extends PricingLineInput = PricingLineInput> {
   lines: (L & PricedLine)[];
   subtotalMinor: number;
   discountMinor: number;

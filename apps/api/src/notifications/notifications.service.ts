@@ -1,7 +1,8 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { LAST_ERROR_MAX_LENGTH } from '../common/last-error';
 import { TimeoutError, withTimeout } from '../common/with-timeout';
 import { PrismaService } from '../prisma/prisma.service';
-import { EMAIL_FAILURE_MODE_SETTING, ORDER_CONFIRMATION_EMAIL } from './email-types';
+import { isEmailFailureModeOn, ORDER_CONFIRMATION_EMAIL } from './email-types';
 import { MAILER, type Mailer } from './mailer';
 import { renderOrderConfirmation } from './order-confirmation.template';
 
@@ -27,9 +28,6 @@ export const SEND_LEASE_MS = 60_000;
  */
 export const SEND_TIMEOUT_MS = SEND_LEASE_MS / 2;
 
-/** Longest `lastError` kept on a notification; the full error is in the log. */
-const LAST_ERROR_MAX_LENGTH = 500;
-
 /**
  * - `sent`: this call sent the email.
  * - `already_sent`: it went out earlier. Nothing to do, ever.
@@ -40,7 +38,7 @@ const LAST_ERROR_MAX_LENGTH = 500;
  * - `order_refunded`: the order is no longer `paid` (a refund was requested
  *   before the email went out). A confirmation would be false; never sent.
  */
-export type SendResult =
+type SendResult =
   | { outcome: 'sent' | 'already_sent' | 'not_found' | 'order_refunded' }
   | { outcome: 'busy'; retryInMs: number };
 export type SendOutcome = SendResult['outcome'];
@@ -155,7 +153,7 @@ export class NotificationsService {
 
   /** Step 2. Everything in here is under the send timeout. */
   private async send(orderId: string, notificationId: string): Promise<void> {
-    if (await this.failureModeOn()) throw new Error('Simulated email outage');
+    if (await isEmailFailureModeOn(this.prisma)) throw new Error('Simulated email outage');
     await this.mailer.send(await this.confirmationFor(orderId, notificationId));
   }
 
@@ -259,13 +257,6 @@ export class NotificationsService {
     if (!row.orderPaid) return { outcome: 'order_refunded' };
     // The claim may have ended between the two statements: then look again at once.
     return { outcome: 'busy', retryInMs: Math.max(0, row.claimedForMs ?? 0) };
-  }
-
-  private async failureModeOn(): Promise<boolean> {
-    const setting = await this.prisma.systemSetting.findUnique({
-      where: { key: EMAIL_FAILURE_MODE_SETTING },
-    });
-    return setting?.value === 'on';
   }
 
   /** Reads the order as it is now and renders the email. Nothing is cached between attempts. */

@@ -15,7 +15,7 @@ import { ORDER_CONFIRMATION_EMAIL } from './email-types';
 
 const BATCH_SIZE = 100;
 
-export interface EmailSweepResult {
+interface EmailSweepResult {
   /** Idle unsent emails this sweep took, at most the batch size. */
   taken: number;
   /** How many of them it put back in the queue. */

@@ -122,7 +122,7 @@ export function useOrder(id: string) {
 }
 
 /** True when the order moved to a state that gave its stock back since `before`. */
-export function returnedStock(before: Order, after: Order): boolean {
+function returnedStock(before: Order, after: Order): boolean {
   const released = (order: Order) =>
     order.paymentStatus === 'refunded' || order.paymentStatus === 'expired';
   return !released(before) && released(after);

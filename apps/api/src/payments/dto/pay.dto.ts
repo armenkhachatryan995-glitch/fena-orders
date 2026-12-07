@@ -2,7 +2,7 @@ import { ApiProperty } from '@nestjs/swagger';
 import { IsIn } from 'class-validator';
 import { OrderDto, PaymentAttemptDto } from '../../orders/dto/order-response';
 
-export const PAYMENT_REQUEST_OUTCOMES = ['succeed', 'fail'] as const;
+const PAYMENT_REQUEST_OUTCOMES = ['succeed', 'fail'] as const;
 export type PaymentRequestOutcome = (typeof PAYMENT_REQUEST_OUTCOMES)[number];
 
 /** Body of `POST /orders/:id/payments`. */

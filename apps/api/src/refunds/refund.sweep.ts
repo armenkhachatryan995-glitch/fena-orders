@@ -15,7 +15,7 @@ const BATCH_SIZE = 100;
 /** Most refunds one poll steps over after they failed; see ExpirySweep. */
 const MAX_SKIPPED_PER_POLL = 1_000;
 
-export interface RefundSweepResult {
+interface RefundSweepResult {
   /** Stale pending refunds this sweep found, at most the batch size. */
   selected: number;
   /** How many of them this sweep completed itself. */

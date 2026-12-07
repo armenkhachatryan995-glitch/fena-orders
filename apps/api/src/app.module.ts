@@ -8,7 +8,7 @@ import { PrismaModule } from './prisma/prisma.module';
 import { RefundsModule } from './refunds/refunds.module';
 import { SystemModule } from './system/system.module';
 
-export interface AppOptions {
+interface AppOptions {
   /** `ENABLE_SYSTEM_TOOLS`: adds the `/system` demo routes. */
   systemTools: boolean;
 }

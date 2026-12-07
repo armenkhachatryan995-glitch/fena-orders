@@ -17,7 +17,7 @@ import {
 } from './order-input';
 import { OrderQueryService } from './order-query.service';
 
-export interface CreateOrderResult {
+interface CreateOrderResult {
   order: OrderDto;
   /** False when the idempotency key was seen before and the stored order is returned. */
   created: boolean;

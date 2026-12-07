@@ -13,6 +13,5 @@ import { RefundSweep } from './refund.sweep';
 @Module({
   imports: [StockModule, QueuesModule],
   providers: [RefundProcessingService, RefundProcessor, RefundSweep],
-  exports: [RefundProcessingService],
 })
 export class RefundWorkerModule {}

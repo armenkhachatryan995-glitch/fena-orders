@@ -15,7 +15,7 @@ export interface OrderConfirmationInput {
   totalMinor: number;
 }
 
-export interface RenderedEmail {
+interface RenderedEmail {
   subject: string;
   text: string;
   html: string;
@@ -25,7 +25,7 @@ export interface RenderedEmail {
  * The first block of the order id, upper case: short enough for a subject line
  * and for reading out on the phone. The full id is in the body.
  */
-export function orderReference(orderId: string): string {
+function orderReference(orderId: string): string {
   return orderId.slice(0, 8).toUpperCase();
 }
 
