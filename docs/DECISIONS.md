@@ -64,8 +64,19 @@ a job, and a sweep that reads the database.
 
 **Idempotency keys on create and pay.** The key is stored with a hash of the request. Same key
 and same request returns the first result; same key with a different request is a 409. Refund
-needs no key: the transition `paid` to `refund_pending` can happen once, a repeat gets a 409 and
-changes nothing.
+needs no key: the transition `paid` to `refund_pending` can happen once, and a repeat changes
+nothing. A client that retries after a 503 cannot tell its own earlier request from someone
+else's, so the repeat gets 409 `ORDER_NOT_REFUNDABLE` with the message "A refund was already
+requested for this order": true either way, and the order shows the refund. A 503 never claims
+that nothing was committed: a pool timeout can come from the read after a commit.
+
+**At most 10 failed payment attempts per order.** Every attempt with a fresh key is a stored
+row, so without a limit one order could collect any number of them. After the tenth failure
+the order cannot be paid at all (409 `TOO_MANY_PAYMENT_ATTEMPTS`, no "pay" action), not only
+further failures: with a real provider the outcome is known only after the attempt, and an
+attempt limit is also what stops an order being used to try card after card. The order then
+expires as usual and frees its stock and coupon. Rejected: refusing only failed attempts
+(impossible to tell in advance with a real provider).
 
 **Money.** Integer minor units everywhere. Coupon percentages are converted to basis points as
 decimals (5.5% is exactly 550). Per line: subtotal, discount (rounded half up), VAT on the
@@ -139,7 +150,8 @@ Statuses
 - Order: `open` to `confirmed` (paid) or `cancelled` (expired); `confirmed` to `cancelled` when
   the refund completes.
 - A failed payment attempt is recorded; the order stays `pending` and can be paid until the
-  deadline. The deadline is fixed at creation and is not extended.
+  deadline, for at most 10 failed attempts. The deadline is fixed at creation and is not
+  extended.
 - Pay and expire at the same moment: exactly one wins.
 - Refunds are full, one per order, only for a `paid` order.
 

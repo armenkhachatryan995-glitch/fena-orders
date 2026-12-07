@@ -1,3 +1,4 @@
+import { MAX_FAILED_PAYMENT_ATTEMPTS } from '@fena/shared';
 import { Link, useParams } from 'react-router-dom';
 import { hasCode } from '../api/client';
 import { orderCanStillChange, useOrder, usePayOrder, useRefundOrder } from '../api/hooks';
@@ -207,10 +208,20 @@ interface StatusMessageProps {
 
 type Notice = '' | 'notice-info' | 'notice-success' | 'notice-warning';
 
+const failedAttempts = (order: Order) =>
+  order.paymentAttempts.filter((attempt) => attempt.outcome === 'failed').length;
+
 /** The sentence for an order that can no longer (or not yet again) be paid. */
 function statusText(order: Order): { tone: Notice; text: string } {
   switch (order.paymentStatus) {
     case 'pending':
+      // The server refuses payment after this many failed attempts (all of them are listed).
+      if (failedAttempts(order) >= MAX_FAILED_PAYMENT_ATTEMPTS) {
+        return {
+          tone: 'notice-warning',
+          text: `Payment was refused ${MAX_FAILED_PAYMENT_ATTEMPTS} times; this order cannot be paid any more. It is cancelled when its time runs out.`,
+        };
+      }
       // Past the deadline, but the expiry job has not marked it yet. The page keeps polling.
       return { tone: 'notice-warning', text: 'Expired, updating…' };
     case 'paid':

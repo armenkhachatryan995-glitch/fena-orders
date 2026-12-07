@@ -112,6 +112,24 @@ describe('OrderPage', () => {
     expect(screen.getByRole('button', { name: 'Pay (simulate success)' })).toBeEnabled();
   });
 
+  it('says why a pending order cannot be paid after its last allowed failed attempt', async () => {
+    const attempts = Array.from({ length: 10 }, (_, i) => ({ ...failedAttempt, id: `a-${i}` }));
+    stubFetch(() =>
+      jsonResponse(
+        200,
+        order({ paymentAttempts: attempts, availableActions: [], secondsUntilExpiry: 0 }),
+      ),
+    );
+    renderOrderPage('order-1');
+
+    expect(
+      await screen.findByText(
+        'Payment was refused 10 times; this order cannot be paid any more. It is cancelled when its time runs out.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Expired, updating…')).not.toBeInTheDocument();
+  });
+
   it('repeats the SAME key after an unanswered payment, and a new key for the next attempt', async () => {
     const pending = order();
     let payCalls = 0;

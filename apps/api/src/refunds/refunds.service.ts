@@ -39,9 +39,15 @@ export class RefundsService {
       if (!order) {
         const state = await lockPaymentState(tx, orderId);
         if (!state) throw orderNotFound();
+        // A repeat finds the refund already requested: say so, so that a
+        // client retrying after a 503 (or a double click) knows it went through.
+        const already =
+          state.paymentStatus === 'refund_pending' || state.paymentStatus === 'refunded';
         throw new DomainError(
           'ORDER_NOT_REFUNDABLE',
-          `An order with payment status "${state.paymentStatus}" cannot be refunded`,
+          already
+            ? 'A refund was already requested for this order'
+            : `An order with payment status "${state.paymentStatus}" cannot be refunded`,
           HttpStatus.CONFLICT,
           { paymentStatus: state.paymentStatus },
         );

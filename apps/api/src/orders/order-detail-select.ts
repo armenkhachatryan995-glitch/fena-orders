@@ -1,6 +1,10 @@
 import type { Prisma } from '@prisma/client';
 
-/** Latest payment attempts shown on an order. */
+/**
+ * Latest payment attempts shown on an order. More than an order can have
+ * (MAX_FAILED_PAYMENT_ATTEMPTS failed and one success), so the list is
+ * complete and `OrderDto` counts the failed attempts from it.
+ */
 export const MAX_PAYMENT_ATTEMPTS_SHOWN = 20;
 
 /** The columns a `PaymentAttemptDto` is built from. */

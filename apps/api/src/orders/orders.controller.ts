@@ -113,7 +113,7 @@ export class OrdersController {
       'VALIDATION_FAILED, PRODUCT_NOT_AVAILABLE_IN_CURRENCY, COUPON_EXPIRED or COUPON_NOT_ELIGIBLE.',
   })
   @ApiServiceUnavailableResponse({
-    description: 'SERVICE_BUSY: nothing was saved; retry with the same key (see Retry-After).',
+    description: 'SERVICE_BUSY: retry with the same key (see Retry-After); a repeat is safe.',
   })
   async create(
     @IdempotencyKey() idempotencyKey: string,

@@ -1,3 +1,4 @@
+import { MAX_FAILED_PAYMENT_ATTEMPTS } from '@fena/shared';
 import { Body, Controller, HttpStatus, Param, Post, Res } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
@@ -44,11 +45,13 @@ export class PaymentsController {
   @ApiBadRequestResponse({ description: 'IDEMPOTENCY_KEY_REQUIRED.' })
   @ApiNotFoundResponse({ description: 'ORDER_NOT_FOUND.' })
   @ApiConflictResponse({
-    description: 'ORDER_EXPIRED, ORDER_NOT_PAYABLE or IDEMPOTENCY_KEY_REUSED.',
+    description:
+      'ORDER_EXPIRED, ORDER_NOT_PAYABLE, IDEMPOTENCY_KEY_REUSED, or TOO_MANY_PAYMENT_ATTEMPTS ' +
+      `(the order had ${MAX_FAILED_PAYMENT_ATTEMPTS} failed attempts and cannot be paid any more).`,
   })
   @ApiUnprocessableEntityResponse({ description: 'VALIDATION_FAILED.' })
   @ApiServiceUnavailableResponse({
-    description: 'SERVICE_BUSY: nothing was saved; retry with the same key (see Retry-After).',
+    description: 'SERVICE_BUSY: retry with the same key (see Retry-After); a repeat is safe.',
   })
   async pay(
     @Param('id') orderId: string,

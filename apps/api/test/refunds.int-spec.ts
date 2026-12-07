@@ -205,6 +205,10 @@ describe('refunds', () => {
           code: 'ORDER_NOT_REFUNDABLE',
           details: { paymentStatus },
         });
+        // A repeat (a retry after a 503, a double click) is told what happened.
+        if (paymentStatus === 'refund_pending' || paymentStatus === 'refunded') {
+          expect(response.body.error.message).toBe('A refund was already requested for this order');
+        }
         expect((await order(orderId)).paymentStatus).toBe(paymentStatus);
         expect(await refundOf(orderId)).toEqual(refundBefore);
         expect(await refundEvents()).toHaveLength(eventsBefore);

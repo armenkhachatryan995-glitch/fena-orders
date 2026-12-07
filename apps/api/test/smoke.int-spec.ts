@@ -34,6 +34,34 @@ describe('integration harness', () => {
     }
   });
 
+  it('does not tell the world it runs on Express', async () => {
+    const response = await request(app.getHttpServer()).get('/health');
+
+    expect(response.headers['x-powered-by']).toBeUndefined();
+  });
+
+  it('answers an oversized body with 413 PAYLOAD_TOO_LARGE, not a 500', async () => {
+    const response = await request(app.getHttpServer())
+      .post('/orders/quote')
+      .set('Content-Type', 'application/json')
+      .send(JSON.stringify({ email: 'alice@example.test', padding: 'x'.repeat(200 * 1024) }));
+
+    expect(response.status).toBe(413);
+    expect(response.body).toEqual({
+      error: { code: 'PAYLOAD_TOO_LARGE', message: 'The request body is too large' },
+    });
+  });
+
+  it('answers a body that is not JSON with 400 BAD_REQUEST', async () => {
+    const response = await request(app.getHttpServer())
+      .post('/orders/quote')
+      .set('Content-Type', 'application/json')
+      .send('{"email": ');
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe('BAD_REQUEST');
+  });
+
   it('uses the same error contract as production', async () => {
     const response = await request(app.getHttpServer()).get('/does-not-exist');
 

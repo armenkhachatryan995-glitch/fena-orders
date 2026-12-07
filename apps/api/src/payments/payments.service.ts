@@ -1,3 +1,4 @@
+import { MAX_FAILED_PAYMENT_ATTEMPTS } from '@fena/shared';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import { DomainError } from '../common/domain-error';
@@ -109,6 +110,8 @@ export class PaymentsService {
     // payments, and of a payment racing the expiry, only one can match.
     const paid = await markPaidIfPayable(tx, orderId);
     if (!paid) throw notPayable(await lockPaymentState(tx, orderId));
+    // Counted under the row lock the UPDATE took; throwing rolls it back.
+    await refuseAfterAttemptLimit(tx, orderId);
 
     const attempt = await tx.paymentAttempt.create({
       data: { orderId, outcome: 'succeeded', idempotencyKey },
@@ -144,6 +147,8 @@ export class PaymentsService {
     // decline is never recorded on an order that was paid or expired meanwhile.
     const state = await lockPaymentState(tx, orderId);
     if (!isPayableState(state)) throw notPayable(state);
+    // Counted under the row lock: two declines at once cannot both be the tenth.
+    await refuseAfterAttemptLimit(tx, orderId);
 
     return tx.paymentAttempt.create({
       data: {
@@ -154,6 +159,26 @@ export class PaymentsService {
       },
       select: PAYMENT_ATTEMPT_SELECT,
     });
+  }
+}
+
+/**
+ * 409 TOO_MANY_PAYMENT_ATTEMPTS once the order has used up its failed
+ * attempts. Without a limit every attempt with a fresh key is stored: an
+ * unbounded number of rows per order. After the limit nothing is accepted,
+ * not even a success: with a real provider the outcome is only known after
+ * the attempt, and a card attempt limit is what providers do too. The order
+ * then expires as usual and frees its stock and coupon.
+ */
+async function refuseAfterAttemptLimit(tx: DbClient, orderId: string): Promise<void> {
+  const failed = await tx.paymentAttempt.count({ where: { orderId, outcome: 'failed' } });
+  if (failed >= MAX_FAILED_PAYMENT_ATTEMPTS) {
+    throw new DomainError(
+      'TOO_MANY_PAYMENT_ATTEMPTS',
+      `This order had ${MAX_FAILED_PAYMENT_ATTEMPTS} failed payment attempts and cannot be paid any more`,
+      HttpStatus.CONFLICT,
+      { maxFailedAttempts: MAX_FAILED_PAYMENT_ATTEMPTS },
+    );
   }
 }
 

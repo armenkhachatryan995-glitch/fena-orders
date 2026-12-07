@@ -33,6 +33,7 @@ export const ERROR_CODES = [
   'ORDER_EXPIRED',
   'ORDER_NOT_PAYABLE',
   'ORDER_NOT_REFUNDABLE',
+  'TOO_MANY_PAYMENT_ATTEMPTS',
   // System demo tools only.
   'FAILED_EMAIL_NOT_FOUND',
   'EMAIL_RETRY_NOT_NEEDED',
@@ -40,8 +41,17 @@ export const ERROR_CODES = [
   'IDEMPOTENCY_KEY_REUSED',
   'VALIDATION_FAILED',
   // Emitted by the exception filter for framework and unexpected errors.
+  'BAD_REQUEST',
   'NOT_FOUND',
+  'PAYLOAD_TOO_LARGE',
   'SERVICE_BUSY',
   'INTERNAL_ERROR',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
+
+/**
+ * Failed payment attempts after which an order cannot be paid any more, like
+ * a card's attempt limit: it bounds the attempts stored per order and stops
+ * an order being used to try card after card. The order then expires as usual.
+ */
+export const MAX_FAILED_PAYMENT_ATTEMPTS = 10;

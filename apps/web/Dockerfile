@@ -15,7 +15,7 @@ COPY apps/web/package.json apps/web/
 RUN npm ci --workspace @fena/web --workspace @fena/shared --include-workspace-root --ignore-scripts
 
 COPY tsconfig.base.json ./
-# Only types are imported from the shared package, straight from its source.
+# The shared package is bundled straight from its source (see vite.config.ts).
 COPY packages/shared packages/shared
 COPY apps/web apps/web
 

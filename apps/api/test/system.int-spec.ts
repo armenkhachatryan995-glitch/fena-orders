@@ -437,7 +437,8 @@ describe('system demo tools', () => {
         const sent = await placeAndPay(app);
         await worker.get(NotificationsService).sendOrderConfirmation(sent);
 
-        for (const orderId of [sent, UNKNOWN_ORDER, 'not-a-uuid']) {
+        // %00 is a NUL byte, which Postgres refuses in text: it must never get there.
+        for (const orderId of [sent, UNKNOWN_ORDER, 'not-a-uuid', '%00']) {
           const response = await retryEmail(orderId);
 
           expect(response.status).toBe(404);

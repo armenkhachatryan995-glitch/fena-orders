@@ -33,7 +33,8 @@ export class RefundsController {
       'ORDER_NOT_REFUNDABLE: the order is not paid, or its refund was already requested.',
   })
   @ApiServiceUnavailableResponse({
-    description: 'SERVICE_BUSY: nothing was saved; retry (see Retry-After).',
+    description:
+      'SERVICE_BUSY: retry (see Retry-After). A repeat is safe: if the first request went through, it answers 409 "A refund was already requested".',
   })
   request(@Param('id') orderId: string): Promise<OrderDto> {
     return this.refunds.request(orderId);

@@ -349,6 +349,75 @@ describe('POST /orders/:id/payments', () => {
     );
   });
 
+  describe('failed attempts', () => {
+    /** MAX_FAILED_PAYMENT_ATTEMPTS in @fena/shared. */
+    const LIMIT = 10;
+    const failTimes = async (orderId: string, times: number) => {
+      for (let i = 0; i < times; i++) expect((await pay(orderId, 'fail')).status).toBe(201);
+    };
+
+    it('are limited per order: after the tenth the order cannot be paid any more', async () => {
+      const order = await place();
+      await failTimes(order.id, LIMIT - 1);
+      const tenth = await pay(order.id, 'fail');
+      expect(tenth.status).toBe(201);
+      // The order says so at once: no "pay" action, no countdown.
+      expect(tenth.body.order).toMatchObject({
+        paymentStatus: 'pending',
+        availableActions: [],
+        secondsUntilExpiry: 0,
+      });
+
+      for (const outcome of ['fail', 'succeed'] as const) {
+        const response = await pay(order.id, outcome);
+        expect(response.status).toBe(409);
+        expect(response.body.error).toMatchObject({
+          code: 'TOO_MANY_PAYMENT_ATTEMPTS',
+          details: { maxFailedAttempts: LIMIT },
+        });
+      }
+      expect(await db.paymentAttempt.count()).toBe(LIMIT);
+      expect(await paidEvents()).toHaveLength(0);
+      expect(await db.order.findUniqueOrThrow({ where: { id: order.id } })).toMatchObject({
+        paymentStatus: 'pending',
+        paidAt: null,
+      });
+    });
+
+    it('still replay with the same key after the limit', async () => {
+      const order = await place();
+      await failTimes(order.id, LIMIT - 1);
+      const key = newKey();
+      expect((await pay(order.id, 'fail', key)).status).toBe(201);
+
+      expect((await pay(order.id, 'fail', key)).status).toBe(200);
+    });
+
+    it('are shown newest first, at most the latest 20', async () => {
+      const order = await place();
+      // Written directly: older orders may hold more attempts than the limit allows now.
+      const start = await dbNow(-60_000);
+      await db.paymentAttempt.createMany({
+        data: Array.from({ length: 25 }, (_, i) => ({
+          orderId: order.id,
+          outcome: 'failed' as const,
+          failureReason: `attempt ${i + 1}`,
+          idempotencyKey: `shown-${i + 1}`,
+          createdAt: new Date(start.getTime() + i * 1_000),
+        })),
+      });
+
+      const response = await request(app.getHttpServer()).get(`/orders/${order.id}`);
+
+      const reasons = response.body.paymentAttempts.map(
+        (attempt: { failureReason: string }) => attempt.failureReason,
+      );
+      expect(reasons).toHaveLength(20);
+      expect(reasons[0]).toBe('attempt 25');
+      expect(reasons[19]).toBe('attempt 6');
+    });
+  });
+
   describe('Idempotency-Key', () => {
     it('answers 400 IDEMPOTENCY_KEY_REQUIRED without the header', async () => {
       const order = await place();

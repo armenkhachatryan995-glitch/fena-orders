@@ -22,8 +22,25 @@ interface FilterResult {
 
 const prismaError = (code: string) =>
   new Prisma.PrismaClientKnownRequestError('internal detail', { code, clientVersion: 'test' });
+const initError = (code: string) =>
+  new Prisma.PrismaClientInitializationError('internal detail', 'test', code);
+/** What Express's body parser throws: a plain Error with a status and a type. */
+const bodyParserError = (message: string, status: number, type: string) =>
+  Object.assign(new Error(message), { status, statusCode: status, expose: true, type });
+const BUSY_MESSAGE =
+  'The service is busy. Try again; repeating a request with the same Idempotency-Key is safe.';
 
-function runFilter(exception: unknown): FilterResult {
+/** Like `runFilter`, and also returns what was logged at error level. */
+function runFilterLogged(exception: unknown): FilterResult & { errors: unknown[] } {
+  const errors: unknown[] = [];
+  const result = runFilter(exception, (message) => errors.push(message));
+  return { ...result, errors };
+}
+
+function runFilter(
+  exception: unknown,
+  onError: (message: unknown) => void = () => undefined,
+): FilterResult {
   const result: FilterResult = { status: 0, body: undefined, headers: {} };
   const response = {
     setHeader(name: string, value: string) {
@@ -45,7 +62,7 @@ function runFilter(exception: unknown): FilterResult {
 
   const filter = new DomainExceptionFilter();
   // Silence the expected logs of the "unknown error" and "busy" cases.
-  jest.spyOn(filter['logger'], 'error').mockImplementation(() => undefined);
+  jest.spyOn(filter['logger'], 'error').mockImplementation(onError);
   jest.spyOn(filter['logger'], 'warn').mockImplementation(() => undefined);
   filter.catch(exception, host);
   return result;
@@ -103,10 +120,48 @@ describe('DomainExceptionFilter', () => {
     const { status, body, headers } = runFilter(prismaError(code));
 
     expect(status).toBe(503);
-    expect(body).toEqual({
-      error: { code: 'SERVICE_BUSY', message: 'The service is busy, please try again' },
-    });
+    expect(body).toEqual({ error: { code: 'SERVICE_BUSY', message: BUSY_MESSAGE } });
     expect(headers).toEqual({ 'Retry-After': '1' });
+  });
+
+  it.each([
+    ['P1001', 'the database server cannot be reached', initError('P1001')],
+    ['P1017', 'the server closed the connection', prismaError('P1017')],
+  ])('answers 503 SERVICE_BUSY when %s: %s', (_code, _what, error) => {
+    const { status, body } = runFilter(error);
+
+    expect(status).toBe(503);
+    expect(body).toEqual({ error: { code: 'SERVICE_BUSY', message: BUSY_MESSAGE } });
+  });
+
+  it('answers a body over the size limit with 413 PAYLOAD_TOO_LARGE and logs no stack', () => {
+    const { status, body, errors } = runFilterLogged(
+      bodyParserError('request entity too large', 413, 'entity.too.large'),
+    );
+
+    expect(status).toBe(413);
+    expect(body).toEqual({
+      error: { code: 'PAYLOAD_TOO_LARGE', message: 'The request body is too large' },
+    });
+    expect(errors).toHaveLength(0);
+  });
+
+  it('answers a body that is not valid JSON with 400 BAD_REQUEST and logs no stack', () => {
+    const { status, body, errors } = runFilterLogged(
+      bodyParserError('Unexpected token } in JSON', 400, 'entity.parse.failed'),
+    );
+
+    expect(status).toBe(400);
+    expect(body).toEqual({
+      error: { code: 'BAD_REQUEST', message: 'The request body is not valid JSON' },
+    });
+    expect(errors).toHaveLength(0);
+  });
+
+  it('never takes a 5xx status from an unknown error: still a 500', () => {
+    const { status } = runFilter(bodyParserError('boom', 502, 'whatever'));
+
+    expect(status).toBe(500);
   });
 
   it('keeps other database errors a 500 without a Retry-After header', () => {

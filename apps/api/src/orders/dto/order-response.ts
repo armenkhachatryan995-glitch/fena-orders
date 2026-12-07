@@ -157,6 +157,12 @@ export class OrderDto {
    */
   static fromRow(row: OrderDetailRow, now: Date): OrderDto {
     const { couponCode, couponPercentage, couponCategory, ...order } = row;
+    // Every attempt is in the list: at most MAX_FAILED_PAYMENT_ATTEMPTS failed
+    // and one success, fewer than MAX_PAYMENT_ATTEMPTS_SHOWN.
+    const failedPaymentAttempts = row.paymentAttempts.filter(
+      (attempt) => attempt.outcome === 'failed',
+    ).length;
+    const state = { ...row, failedPaymentAttempts };
     return {
       ...order,
       coupon:
@@ -167,8 +173,8 @@ export class OrderDto {
               category: couponCategory,
             }
           : null,
-      secondsUntilExpiry: secondsUntilExpiry(row, now),
-      availableActions: availableActions(row, now),
+      secondsUntilExpiry: secondsUntilExpiry(state, now),
+      availableActions: availableActions(state, now),
     };
   }
 }

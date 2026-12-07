@@ -39,13 +39,17 @@ describe('EmailRetryService, two callers on a finished job', () => {
   it('answers already_queued when the other caller has queued a job that is running now', async () => {
     const { service, queue } = serviceWith('active');
 
-    await expect(service.retryFailed('order-1')).resolves.toBe('already_queued');
+    await expect(service.retryFailed('5b0e9a64-1f0c-4c55-9d4e-2a1f3c7b8e90')).resolves.toBe(
+      'already_queued',
+    );
     expect(queue.add).not.toHaveBeenCalled();
   });
 
   it('still fails when the job could not be removed for another reason', async () => {
     const { service } = serviceWith('completed');
 
-    await expect(service.retryFailed('order-1')).rejects.toBe(lockedError);
+    await expect(service.retryFailed('5b0e9a64-1f0c-4c55-9d4e-2a1f3c7b8e90')).rejects.toBe(
+      lockedError,
+    );
   });
 });

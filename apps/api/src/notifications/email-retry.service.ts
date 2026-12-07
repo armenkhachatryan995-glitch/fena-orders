@@ -1,6 +1,7 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Job, Queue } from 'bullmq';
+import { isUUID } from 'class-validator';
 import { withTimeout } from '../common/with-timeout';
 import { ENV, type Env } from '../config/config.module';
 import { routeOutboxEvent } from '../outbox/outbox-routes';
@@ -66,6 +67,9 @@ export class EmailRetryService {
    * see: "pending" must mean that a job is behind it.
    */
   async retryFailed(orderId: string): Promise<EmailRetryOutcome> {
+    // Every order id is a UUID. Checked before the database sees it: a NUL
+    // byte (`%00` in the URL) would make Postgres fail the query with a 500.
+    if (!isUUID(orderId)) return 'not_found';
     const unsent = { orderId, type: ORDER_CONFIRMATION_EMAIL, status: { not: 'sent' } } as const;
     if ((await this.prisma.emailNotification.count({ where: unsent })) === 0) return 'not_found';
     const paid = await this.prisma.order.count({ where: { id: orderId, paymentStatus: 'paid' } });
