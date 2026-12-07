@@ -73,6 +73,7 @@ describe('reading orders', () => {
           currency: 'GBP',
           status: 'open',
           paymentStatus: 'pending',
+          paymentDeadlinePassed: false,
           itemCount: 2,
           lineCount: 1,
         },
@@ -83,6 +84,7 @@ describe('reading orders', () => {
           currency: 'GBP',
           status: 'open',
           paymentStatus: 'pending',
+          paymentDeadlinePassed: false,
           itemCount: 4,
           lineCount: 2,
         },
@@ -93,6 +95,7 @@ describe('reading orders', () => {
           currency: 'GBP',
           status: 'open',
           paymentStatus: 'pending',
+          paymentDeadlinePassed: false,
           itemCount: 1,
           lineCount: 1,
         },
@@ -129,6 +132,22 @@ describe('reading orders', () => {
       } finally {
         await logged.close();
       }
+    });
+
+    it('says when a pending order is past its deadline on the database clock, before the expiry has run', async () => {
+      const overdue = await place('alice@example.test', [item('prod_headphones')]);
+      const open = await place('alice@example.test', [item('prod_desk_lamp')]);
+      await setDeadline(overdue.id, -1_000);
+
+      const response = await list({ email: 'alice@example.test' });
+
+      const passed = Object.fromEntries(
+        response.body.data.map((row: { id: string; paymentDeadlinePassed: boolean }) => [
+          row.id,
+          row.paymentDeadlinePassed,
+        ]),
+      );
+      expect(passed).toEqual({ [overdue.id]: true, [open.id]: false });
     });
 
     it('shows the current statuses', async () => {

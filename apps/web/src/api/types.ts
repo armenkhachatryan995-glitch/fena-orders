@@ -4,9 +4,17 @@
  * error codes come from @fena/shared so both sides share one definition.
  * Dates arrive as ISO strings. All `*Minor` amounts are integer minor units.
  */
-import type { Category, Country, Currency, OrderStatus, PaymentStatus } from '@fena/shared';
+import type {
+  Category,
+  Country,
+  CouponUnusableReason,
+  Currency,
+  OrderStatus,
+  PaymentStatus,
+  ProductNotOrderableReason,
+} from '@fena/shared';
 
-export type CouponUnusableReason = 'expired' | 'used' | 'reserved';
+export type { CouponUnusableReason, ProductNotOrderableReason };
 
 export interface Coupon {
   code: string;
@@ -25,8 +33,6 @@ export interface Customer {
   vatRateBps: number;
   coupons: Coupon[];
 }
-
-export type ProductNotOrderableReason = 'PRODUCT_NOT_AVAILABLE_IN_CURRENCY' | 'OUT_OF_STOCK';
 
 export interface Product {
   id: string;
@@ -150,6 +156,8 @@ export interface OrderSummary {
   currency: Currency;
   status: OrderStatus;
   paymentStatus: PaymentStatus;
+  /** Still `pending` but past its deadline on the server clock: expiry is about to run. */
+  paymentDeadlinePassed: boolean;
   /** Units in the order (sum of the quantities). */
   itemCount: number;
   /** Lines (distinct products) in the order. */

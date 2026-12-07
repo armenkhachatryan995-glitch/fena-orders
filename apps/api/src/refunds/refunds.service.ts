@@ -3,6 +3,7 @@ import { isUUID } from 'class-validator';
 import { DomainError } from '../common/domain-error';
 import type { OrderDto } from '../orders/dto/order-response';
 import { NOT_SENT_ORDER_REFUNDED, ORDER_CONFIRMATION_EMAIL } from '../notifications/email-types';
+import { orderNotFound } from '../orders/order-not-found';
 import { OrderQueryService } from '../orders/order-query.service';
 import { lockPaymentState } from '../orders/payment-deadline';
 import { OutboxService } from '../outbox/outbox.service';
@@ -68,8 +69,4 @@ export class RefundsService {
 
     return this.orders.getDetail(orderId);
   }
-}
-
-function orderNotFound(): DomainError {
-  return new DomainError('ORDER_NOT_FOUND', 'Order not found', HttpStatus.NOT_FOUND);
 }

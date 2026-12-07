@@ -7,7 +7,7 @@ import {
   type Currency,
 } from '@fena/shared';
 import { ApiProperty } from '@nestjs/swagger';
-import { COUPON_UNUSABLE_REASONS, type CouponUnusableReason } from '../coupon-rules';
+import { COUPON_UNUSABLE_REASONS, type CouponUnusableReason } from '@fena/shared';
 
 export class CouponDto {
   @ApiProperty({ example: 'SOFA20' })

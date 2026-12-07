@@ -5,12 +5,15 @@ import {
   type OnApplicationBootstrap,
   type OnModuleDestroy,
 } from '@nestjs/common';
+import { asStack } from '../common/as-stack';
 import { PollingLoop } from '../common/polling-loop';
 import { ENV, type Env } from '../config/config.module';
 import { PrismaService } from '../prisma/prisma.service';
 import { RefundProcessingService } from './refund-processing.service';
 
 const BATCH_SIZE = 100;
+/** Most refunds one poll steps over after they failed; see ExpirySweep. */
+const MAX_SKIPPED_PER_POLL = 1_000;
 
 export interface RefundSweepResult {
   /** Stale pending refunds this sweep found, at most the batch size. */
@@ -69,12 +72,16 @@ export class RefundSweep implements OnApplicationBootstrap, OnModuleDestroy {
    * delay: that wait stands in for a call which a real sweep would make too,
    * with the refund id as idempotency key, and waiting it out for every
    * refund of a batch would only slow the recovery down.
+   *
+   * `skipped`: refunds that failed earlier in the same poll, as in
+   * `ExpirySweep.sweep`; this batch adds its own failures.
    */
-  async sweep(batchSize = BATCH_SIZE): Promise<RefundSweepResult> {
+  async sweep(batchSize = BATCH_SIZE, skipped: string[] = []): Promise<RefundSweepResult> {
     const stale = await this.prisma.$queryRaw<{ orderId: string }[]>`
       SELECT "orderId" FROM "Refund"
       WHERE "status" = 'pending'
         AND "requestedAt" <= now() - ${this.env.REFUND_SWEEP_AFTER_SECONDS}::int * interval '1 second'
+        AND "orderId" <> ALL(${skipped}::text[])
       ORDER BY "requestedAt"
       LIMIT ${batchSize}`;
 
@@ -87,6 +94,7 @@ export class RefundSweep implements OnApplicationBootstrap, OnModuleDestroy {
         // broken state `complete` refuses to hide: it is reported on every
         // sweep until someone has looked at it.
         this.logger.error(`Refund of order ${orderId} could not be completed`, asStack(error));
+        skipped.push(orderId);
       }
     }
     return { selected: stale.length, completed };
@@ -95,18 +103,18 @@ export class RefundSweep implements OnApplicationBootstrap, OnModuleDestroy {
   /**
    * One poll: sweeps batch after batch so that a backlog drains at once.
    * The rules are those of `ExpirySweep.drain`: go on while the batch was
-   * full (counting refunds found, not refunds this sweeper completed), stop
-   * when a batch brought no progress, because repeating it at once would
-   * only spin, and stop between batches when the worker is shutting down.
+   * full (counting refunds found, not refunds this sweeper completed), step
+   * over refunds that failed in this poll, stop when a batch brought neither
+   * progress nor a new failure, and stop between batches when the worker is
+   * shutting down.
    */
   async drain(batchSize = BATCH_SIZE): Promise<void> {
-    while (!this.loop.stopping) {
-      const { selected, completed } = await this.sweep(batchSize);
-      if (selected < batchSize || completed === 0) return;
+    const skipped: string[] = [];
+    while (!this.loop.stopping && skipped.length < MAX_SKIPPED_PER_POLL) {
+      const failedBefore = skipped.length;
+      const { selected, completed } = await this.sweep(batchSize, skipped);
+      if (selected < batchSize) return;
+      if (completed === 0 && skipped.length === failedBefore) return;
     }
   }
-}
-
-function asStack(error: unknown): string {
-  return error instanceof Error ? (error.stack ?? error.message) : String(error);
 }

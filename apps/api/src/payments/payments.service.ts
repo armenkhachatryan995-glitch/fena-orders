@@ -6,6 +6,7 @@ import { replayOrRethrow } from '../common/idempotency';
 import { ORDER_CONFIRMATION_EMAIL } from '../notifications/email-types';
 import type { PaymentAttemptDto } from '../orders/dto/order-response';
 import { PAYMENT_ATTEMPT_SELECT } from '../orders/order-detail-select';
+import { orderNotFound } from '../orders/order-not-found';
 import { OrderQueryService } from '../orders/order-query.service';
 import { type PaymentState, lockPaymentState, markPaidIfPayable } from '../orders/payment-deadline';
 import { OutboxService } from '../outbox/outbox.service';
@@ -184,10 +185,6 @@ async function refuseAfterAttemptLimit(tx: DbClient, orderId: string): Promise<v
 
 function isPayableState(state: PaymentState | null): state is PaymentState {
   return state !== null && state.paymentStatus === 'pending' && !state.deadlinePassed;
-}
-
-function orderNotFound(): DomainError {
-  return new DomainError('ORDER_NOT_FOUND', 'Order not found', HttpStatus.NOT_FOUND);
 }
 
 /** Why the order in this state cannot be paid. */

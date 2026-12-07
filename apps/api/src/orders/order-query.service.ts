@@ -1,12 +1,12 @@
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import { CatalogService } from '../catalog/catalog.service';
-import { DomainError } from '../common/domain-error';
 import { PrismaService } from '../prisma/prisma.service';
 import type { OrderListDto } from './dto/list-orders.dto';
 import { OrderDto } from './dto/order-response';
 import { ORDER_DETAIL_SELECT } from './order-detail-select';
-import { databaseNow } from './payment-deadline';
+import { databaseNow } from '../prisma/database-clock';
+import { orderNotFound } from './order-not-found';
 
 /** Read side of orders. */
 @Injectable()
@@ -36,9 +36,12 @@ export class OrderQueryService {
           currency: true,
           status: true,
           paymentStatus: true,
+          expiresAt: true,
         },
       }),
     ]);
+    // ONE CLOCK, read after the rows, as in `getDetail`.
+    const now = await databaseNow(this.prisma);
 
     // One indexed query for the lines of this page. Not Prisma's `_count`:
     // that joins a GROUP BY over every line in the table, whatever the page.
@@ -51,10 +54,13 @@ export class OrderQueryService {
     const byOrder = new Map(counts.map((count) => [count.orderId, count]));
 
     return {
-      data: rows.map((row) => {
+      data: rows.map(({ expiresAt, ...row }) => {
         const count = byOrder.get(row.id);
         return {
           ...row,
+          // Pending but past the deadline: the expiry has not run yet. The list
+          // says the same as the order page instead of "awaiting payment".
+          paymentDeadlinePassed: row.paymentStatus === 'pending' && expiresAt <= now,
           itemCount: count?._sum.quantity ?? 0,
           lineCount: count?._count._all ?? 0,
         };
@@ -68,9 +74,7 @@ export class OrderQueryService {
     const row = isUUID(id)
       ? await this.prisma.order.findUnique({ where: { id }, select: ORDER_DETAIL_SELECT })
       : null;
-    if (!row) {
-      throw new DomainError('ORDER_NOT_FOUND', 'Order not found', HttpStatus.NOT_FOUND);
-    }
+    if (!row) throw orderNotFound();
     // The database clock, read after the row: "now" is then never earlier than
     // the state it is compared with, so an order whose deadline passed while
     // it was being read is not shown as payable.

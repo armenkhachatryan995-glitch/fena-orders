@@ -20,6 +20,7 @@ import { closeDb, db, dbNow, resetDb } from './helpers/db';
 import { releaseTogether } from './helpers/locks';
 import { FakeMailer } from './helpers/mailer';
 import { setDeadline, stockOf } from './helpers/orders';
+import { insertOverdueOrders } from './helpers/poison';
 import { closeQueues, resetQueues, testQueues, waitFor } from './helpers/queues';
 import { createTestWorker } from './helpers/worker';
 
@@ -482,8 +483,25 @@ describe('refunds', () => {
 
       await sweep.drain(2);
 
-      // One batch, no progress: the rest is left to the next poll.
-      expect(complete).toHaveBeenCalledTimes(2);
+      // Each failing refund is tried once in this poll; the next poll tries again.
+      expect(complete).toHaveBeenCalledTimes(3);
+    });
+
+    it('steps over a full batch of older refunds that keep failing to reach a newer one', async () => {
+      const poison = new Set(
+        await insertOverdueOrders(100, SWEEP_AFTER_SECONDS * 10, { withRefund: true }),
+      );
+      const healthy = await placeStaleRefund();
+      const realComplete = processing.complete.bind(processing);
+      jest
+        .spyOn(processing, 'complete')
+        .mockImplementation((orderId) =>
+          poison.has(orderId) ? Promise.reject(new Error('always fails')) : realComplete(orderId),
+        );
+
+      await sweep.drain();
+
+      expect((await order(healthy)).paymentStatus).toBe('refunded');
     });
 
     it('stops between batches on shutdown instead of draining the whole backlog', async () => {

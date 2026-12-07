@@ -1,12 +1,10 @@
 import { createHash } from 'node:crypto';
+import { MAX_ITEM_QUANTITY } from '@fena/shared';
 import { HttpStatus } from '@nestjs/common';
 import { byProductId } from '../catalog/stock-lock-order';
 import { DomainError } from '../common/domain-error';
 import { normalizeEmail } from '../common/normalize-email';
 import type { ValidationDetail } from '../common/validation';
-
-export const MAX_ORDER_ITEMS = 50;
-export const MAX_ITEM_QUANTITY = 999;
 
 /** An order request as the client sends it. */
 export interface OrderInput {

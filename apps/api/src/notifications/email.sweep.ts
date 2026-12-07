@@ -5,6 +5,7 @@ import {
   type OnApplicationBootstrap,
   type OnModuleDestroy,
 } from '@nestjs/common';
+import { asStack } from '../common/as-stack';
 import { PollingLoop } from '../common/polling-loop';
 import { TimeoutError } from '../common/with-timeout';
 import { ENV, type Env } from '../config/config.module';
@@ -132,8 +133,4 @@ export class EmailSweep implements OnApplicationBootstrap, OnModuleDestroy {
       if (taken < batchSize) return;
     }
   }
-}
-
-function asStack(error: unknown): string {
-  return error instanceof Error ? (error.stack ?? error.message) : String(error);
 }

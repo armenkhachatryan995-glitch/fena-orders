@@ -3,7 +3,7 @@ import { useOrders } from '../api/hooks';
 import type { Customer } from '../api/types';
 import { ErrorBlock } from '../components/ErrorBlock';
 import { RequireCustomer } from '../components/RequireCustomer';
-import { OrderStatusBadge, PaymentStatusBadge } from '../components/StatusBadge';
+import { Badge, OrderStatusBadge, PaymentStatusBadge } from '../components/StatusBadge';
 import { usePageHeadingFocus } from '../hooks/usePageHeadingFocus';
 import { formatDateTime } from '../lib/dates';
 import { shortId } from '../lib/labels';
@@ -111,7 +111,12 @@ function Orders({ customer }: { customer: Customer }) {
                   <OrderStatusBadge status={order.status} />
                 </td>
                 <td data-label="Payment">
-                  <PaymentStatusBadge status={order.paymentStatus} />
+                  {order.paymentDeadlinePassed ? (
+                    // The server says the deadline has passed; the order page says the same.
+                    <Badge text="Expired, updating…" tone="warning" />
+                  ) : (
+                    <PaymentStatusBadge status={order.paymentStatus} />
+                  )}
                 </td>
                 <td data-label="Total" className="numeric cell-amount">
                   {formatMoney(order.totalMinor, order.currency)}

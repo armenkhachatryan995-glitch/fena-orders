@@ -457,6 +457,27 @@ describe('OrderPage', () => {
       expect(calls).toHaveLength(2);
     });
 
+    it('marks products as outdated when a poll shows the refund completed: the stock is back', async () => {
+      const client = createQueryClient();
+      const products = queryKeys.products('alice@example.test');
+      client.setQueryData(products, {});
+      const REFUNDED: Order = {
+        ...REFUNDING,
+        paymentStatus: 'refunded',
+        status: 'cancelled',
+        refund: { ...REFUNDING.refund!, status: 'completed', completedAt: '2026-12-04T10:03:03Z' },
+      };
+      const calls = stubFetch(() => jsonResponse(200, calls.length === 1 ? REFUNDING : REFUNDED));
+      renderOrderPage('order-1', client);
+      await screen.findByText(/refund is being processed/);
+      expect(client.getQueryState(products)?.isInvalidated).toBe(false);
+
+      await advance(3_000);
+
+      expect(await screen.findByText(/full amount was refunded/)).toBeInTheDocument();
+      expect(client.getQueryState(products)?.isInvalidated).toBe(true);
+    });
+
     it('polls while the order can still change and stops once its state is final', async () => {
       const calls = stubFetch(() => jsonResponse(200, calls.length === 1 ? order() : PAID));
       renderOrderPage('order-1');

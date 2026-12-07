@@ -1,6 +1,5 @@
-import type { Currency } from '@fena/shared';
+import { type Currency, MAX_ITEM_QUANTITY } from '@fena/shared';
 import type { Product } from '../api/types';
-import { MAX_QUANTITY } from '../hooks/useBasket';
 
 /**
  * How many units the "+" button allows. A convenience only: the server checks
@@ -12,7 +11,9 @@ export function maxQuantity(product: Product): number {
   // the wrong field here: it is false while a backorder product still has
   // stock, and the stepper would then stop at that stock although the server
   // accepts more. The API's limit per product and order always applies.
-  return product.backorderAllowed ? MAX_QUANTITY : Math.min(product.inStock, MAX_QUANTITY);
+  return product.backorderAllowed
+    ? MAX_ITEM_QUANTITY
+    : Math.min(product.inStock, MAX_ITEM_QUANTITY);
 }
 
 /** `12 in stock`, or that it ships later, or why it cannot be ordered. */

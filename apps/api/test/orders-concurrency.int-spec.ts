@@ -217,6 +217,23 @@ describe('POST /orders under concurrency', () => {
       expect(await db.outboxEvent.count()).toBe(1);
     });
 
+    it('creates one order for the same request sent twice at once with one key', async () => {
+      const key = newKey();
+      const body = { email: 'alice@example.test', items: [item('prod_oak_table', 2)] };
+
+      const responses = await releaseTogether(lockProduct('prod_oak_table'), 2, () =>
+        Promise.all([create(body, key), create(body, key)]),
+      );
+
+      // Both took stock in their transactions; the second failed on the key,
+      // rolled back, and found the first order: a replay, not a second order.
+      expect(statuses(responses)).toEqual([200, 201]);
+      expect(responses[0]!.body.id).toBe(responses[1]!.body.id);
+      expect(await db.order.count()).toBe(1);
+      expect(await db.outboxEvent.count()).toBe(1);
+      expect(await stockOf('prod_oak_table')).toBe(12 - 2);
+    });
+
     it('accepts one of two different requests that share an idempotency key', async () => {
       const key = newKey();
       const quantities = [1, 2];

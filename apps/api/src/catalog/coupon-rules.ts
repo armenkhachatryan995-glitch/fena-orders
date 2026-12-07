@@ -1,5 +1,4 @@
-export const COUPON_UNUSABLE_REASONS = ['expired', 'used', 'reserved'] as const;
-export type CouponUnusableReason = (typeof COUPON_UNUSABLE_REASONS)[number];
+import type { CouponUnusableReason } from '@fena/shared';
 
 /**
  * Why a coupon cannot be applied to a new order, or null when it can.

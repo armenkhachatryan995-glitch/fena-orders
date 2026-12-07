@@ -4,6 +4,7 @@ import type { TestingModule } from '@nestjs/testing';
 import { Prisma } from '@prisma/client';
 import request from 'supertest';
 import { type ExpiryOutcome, ExpiryService } from '../src/expiry/expiry.service';
+import { RefundProcessingService } from '../src/refunds/refund-processing.service';
 import { createTestApp } from './helpers/app';
 import { closeDb, db, resetDb } from './helpers/db';
 import { releaseTogether, waitForBlocked } from './helpers/locks';
@@ -24,8 +25,13 @@ const QUANTITY = 2;
  * each side, the order's row lock decides.
  *
  * Tests under "proven overlap" hold the order row until both sides are
- * waiting inside their transactions (`releaseTogether`), so the race is
- * certain, not likely. Where the winner depends on timing, the tests assert
+ * waiting inside their transactions (`releaseTogether`), so they certainly
+ * run at the same time. Where only one side's condition is true on the clock,
+ * the other side's guarded UPDATE matches nothing at once, without waiting:
+ * it waits later, in `lockPaymentState`, to read why. Those tests show that
+ * the clock decides however the two overlap. Only the third test has both
+ * conditions true and both sides waiting at their guarded UPDATE, where the
+ * row lock decides. Where the winner depends on timing, the tests assert
  * what must hold for either winner and never a particular winner.
  */
 describe('payment against expiry', () => {
@@ -158,7 +164,7 @@ describe('payment against expiry', () => {
   };
 
   describe('proven overlap', () => {
-    it('always expires an overdue order: the payment gets 409 ORDER_EXPIRED', async () => {
+    it('always expires an overdue order: the clock refuses the payment before any lock', async () => {
       const orderId = await place();
       await setDeadline(orderId, -1_000);
 
@@ -169,7 +175,7 @@ describe('payment against expiry', () => {
       expect(await expectOneConsistentWinner(orderId, payment, outcome)).toBe('expired');
     });
 
-    it('always pays an order that is not due: the expiry does nothing', async () => {
+    it('always pays an order that is not due: the clock stops the expiry before any lock', async () => {
       const orderId = await place();
 
       const [payment, outcome] = await releaseTogether(lockOrder(orderId), 2, () =>
@@ -186,7 +192,7 @@ describe('payment against expiry', () => {
       expect(alice).toMatchObject({ completedOrdersCount: 1, abandonedOrdersCount: 0 });
     });
 
-    it('lets one win when a payment from before the deadline meets an expiry from after it', async () => {
+    it('lets the row lock pick one when a payment from before the deadline meets an expiry from after it', async () => {
       const orderId = await place();
       await setDeadline(orderId, 1_500);
 
@@ -233,6 +239,42 @@ describe('payment against expiry', () => {
 
     expect(winners.paid + winners.expired).toBe(25);
   }, 120_000);
+
+  it('takes and gives back the same stock at once without a deadlock: a new order, an expiry and a refund', async () => {
+    const both = [
+      { productId: 'prod_oak_table', quantity: 2 },
+      { productId: 'prod_headphones', quantity: 1 },
+    ];
+    const createBoth = (items = both) =>
+      request(baseUrl)
+        .post('/orders')
+        .set('Idempotency-Key', newKey())
+        .send({ email: 'alice@example.test', items })
+        .then((response) => response);
+    const overdue = (await createBoth()).body.id as string;
+    await setDeadline(overdue, -1_000);
+    const refunding = (await createBoth()).body.id as string;
+    expect((await pay(refunding)).status).toBe(201);
+    expect((await request(baseUrl).post(`/orders/${refunding}/refund`)).status).toBe(202);
+    const before = {
+      table: await stockOf('prod_oak_table'),
+      phones: await stockOf('prod_headphones'),
+    };
+    const refunds = worker.get(RefundProcessingService);
+
+    // All three wait on the first product row in lock order (headphones), then
+    // go on to the oak table: the same rows, taken in the same order.
+    const lockFirstProduct = Prisma.sql`
+      SELECT 1 FROM "Product" WHERE "id" = 'prod_headphones' FOR UPDATE`;
+    const [created, expired, refunded] = await releaseTogether(lockFirstProduct, 3, () =>
+      Promise.all([createBoth([...both].reverse()), expire(overdue), refunds.complete(refunding)]),
+    );
+
+    expect([created.status, expired, refunded]).toEqual([201, 'expired', 'completed']);
+    // Two orders gave theirs back, one took the same again.
+    expect(await stockOf('prod_oak_table')).toBe(before.table + 2);
+    expect(await stockOf('prod_headphones')).toBe(before.phones + 1);
+  });
 
   it('expires an order once for 5 simultaneous expiry calls', async () => {
     const orderId = await place();

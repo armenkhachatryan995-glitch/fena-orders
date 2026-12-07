@@ -104,11 +104,28 @@ export function orderCanStillChange(order: Order | undefined): boolean {
  * the tab gets focus again, so a background tab costs nothing.
  */
 export function useOrder(id: string) {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: queryKeys.order(id),
-    queryFn: ({ signal }) => api.getOrder(id, signal),
+    queryFn: async ({ signal }) => {
+      const before = queryClient.getQueryData<Order>(queryKeys.order(id));
+      const order = await api.getOrder(id, signal);
+      // The worker completed a refund or expired the order: its stock is back
+      // on sale, so the shop's product list is out of date.
+      if (before && returnedStock(before, order)) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.allProducts() });
+      }
+      return order;
+    },
     refetchInterval: (query) => (orderCanStillChange(query.state.data) ? ORDER_POLL_MS : false),
   });
+}
+
+/** True when the order moved to a state that gave its stock back since `before`. */
+export function returnedStock(before: Order, after: Order): boolean {
+  const released = (order: Order) =>
+    order.paymentStatus === 'refunded' || order.paymentStatus === 'expired';
+  return !released(before) && released(after);
 }
 
 /**
@@ -134,9 +151,10 @@ function useOrderWriter(orderId: string) {
     reload: () => void queryClient.invalidateQueries({ queryKey: key }),
     /**
      * What other screens show depends on this order too: its status in the
-     * order list, stock (a refund returns it) and the coupon (released on
-     * refund). The order page does not know the email, so these are
-     * invalidated by key prefix; only queries on screen refetch right away.
+     * order list, stock (a completed refund returns it, see `useOrder`) and
+     * the coupon (a payment uses it up; a refund does not give it back). The
+     * order page does not know the email, so these are invalidated by key
+     * prefix; only queries on screen refetch right away.
      */
     invalidateRelated: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.allOrderLists() });

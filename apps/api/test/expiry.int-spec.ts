@@ -15,6 +15,7 @@ import { restoreAppClock, shiftAppClock } from './helpers/clock';
 import { closeDb, db, dbNow, resetDb } from './helpers/db';
 import { releaseTogether } from './helpers/locks';
 import { setDeadline, stockOf } from './helpers/orders';
+import { insertOverdueOrders } from './helpers/poison';
 import {
   closeQueues,
   redisConnectionCount,
@@ -311,14 +312,29 @@ describe('order expiry', () => {
       expect((await alice()).abandonedOrdersCount).toBe(5);
     });
 
-    it('does not spin on a full batch of orders that cannot be expired', async () => {
+    it('does not spin on orders that cannot be expired: each is tried once per poll', async () => {
       for (let index = 0; index < 3; index++) await placeOverdue(1_000, false);
       const expire = jest.spyOn(expiry, 'expireOrder').mockRejectedValue(new Error('deadlock'));
 
       await sweep.drain(2);
 
-      // One batch, no progress: the rest is left to the next poll.
-      expect(expire).toHaveBeenCalledTimes(2);
+      expect(expire).toHaveBeenCalledTimes(3);
+      expect(new Set(expire.mock.calls.map(([orderId]) => orderId)).size).toBe(3);
+    });
+
+    it('steps over a full batch of older orders that keep failing to reach a newer one', async () => {
+      const poison = new Set(await insertOverdueOrders(100, 3_600));
+      const healthy = await placeOverdue(1_000, false);
+      const realExpire = expiry.expireOrder.bind(expiry);
+      jest
+        .spyOn(expiry, 'expireOrder')
+        .mockImplementation((orderId) =>
+          poison.has(orderId) ? Promise.reject(new Error('always fails')) : realExpire(orderId),
+        );
+
+      await sweep.drain();
+
+      expect((await order(healthy)).paymentStatus).toBe('expired');
     });
 
     it('stops between batches on shutdown instead of draining the whole backlog', async () => {

@@ -149,6 +149,41 @@ describe('POST /orders/:id/payments under concurrency', () => {
       expect(await db.paymentAttempt.count()).toBe(1);
     });
 
+    it('records one payment for the same payment sent twice at once with one key', async () => {
+      const orderId = await place();
+      const key = newKey();
+
+      const responses = await releaseTogether(lockOrder(orderId), 2, () =>
+        Promise.all([pay(orderId, 'succeed', key), pay(orderId, 'succeed', key)]),
+      );
+
+      // The second found the order paid, and the attempt under its key: a replay.
+      expect(statuses(responses)).toEqual([200, 201]);
+      expect(responses[0]!.body.attempt.id).toBe(responses[1]!.body.attempt.id);
+      await expectPaidExactlyOnce(orderId);
+      expect(await db.paymentAttempt.count()).toBe(1);
+    });
+
+    it('never refunds an order whose payment and refund request arrive together', async () => {
+      const orderId = await place();
+
+      const [payment, refund] = await releaseTogether(lockOrder(orderId), 2, () =>
+        Promise.all([
+          pay(orderId, 'succeed'),
+          request(baseUrl).post(`/orders/${orderId}/refund`).send(),
+        ]),
+      );
+
+      // The refund request saw the order before it was paid (its guard needs
+      // `paid`, and matched nothing): refused, and nothing of it is stored.
+      expect(payment.status).toBe(201);
+      expect(refund.status).toBe(409);
+      expect(refund.body.error.code).toBe('ORDER_NOT_REFUNDABLE');
+      await expectPaidExactlyOnce(orderId);
+      expect(await db.refund.count()).toBe(0);
+      expect(await db.outboxEvent.count({ where: { type: 'refund.requested' } })).toBe(0);
+    });
+
     it('records one attempt when a payment and a decline share an idempotency key', async () => {
       const orderId = await place();
       const key = newKey();

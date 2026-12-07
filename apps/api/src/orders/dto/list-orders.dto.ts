@@ -54,6 +54,13 @@ export class OrderSummaryDto {
   @ApiProperty({ enum: PAYMENT_STATUSES })
   paymentStatus!: PaymentStatus;
 
+  @ApiProperty({
+    description:
+      'True while the order is still `pending` but its deadline has passed on the server clock: ' +
+      'it cannot be paid and is about to be marked expired.',
+  })
+  paymentDeadlinePassed!: boolean;
+
   @ApiProperty({ example: 4, description: 'Number of units in the order (sum of quantities).' })
   itemCount!: number;
 

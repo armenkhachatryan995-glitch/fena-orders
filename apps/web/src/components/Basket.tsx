@@ -1,9 +1,8 @@
-import type { Currency } from '@fena/shared';
+import { type Currency, MAX_ITEM_QUANTITY } from '@fena/shared';
 import { useEffect, useRef } from 'react';
 import type { BasketItem, PricedLine, Product } from '../api/types';
 import { formatMoney } from '../lib/money';
 import { maxQuantity } from '../lib/products';
-import { MAX_QUANTITY } from '../hooks/useBasket';
 import { QuantityStepper } from './QuantityStepper';
 
 interface Props {
@@ -86,7 +85,7 @@ export function Basket({
               <QuantityStepper
                 productName={name}
                 quantity={item.quantity}
-                max={product ? maxQuantity(product) : MAX_QUANTITY}
+                max={product ? maxQuantity(product) : MAX_ITEM_QUANTITY}
                 onChange={(quantity) => change(item.productId, quantity)}
               />
               <button

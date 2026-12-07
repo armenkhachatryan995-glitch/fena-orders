@@ -1,3 +1,4 @@
+import type { ErrorCode } from '@fena/shared';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -40,7 +41,7 @@ function fingerprint(request: OrderRequest): string {
 }
 
 type ErrorPlace = 'basket' | 'coupon' | 'submit';
-const BASKET_ERROR_CODES = [
+const BASKET_ERROR_CODES: ErrorCode[] = [
   'OUT_OF_STOCK',
   'PRODUCT_NOT_FOUND',
   'PRODUCT_NOT_AVAILABLE_IN_CURRENCY',
@@ -50,7 +51,7 @@ const BASKET_ERROR_CODES = [
 function placeOf(error: unknown): ErrorPlace {
   if (!(error instanceof ApiError)) return 'submit';
   if (error.code.startsWith('COUPON_')) return 'coupon';
-  if (BASKET_ERROR_CODES.includes(error.code)) return 'basket';
+  if (BASKET_ERROR_CODES.some((code) => code === error.code)) return 'basket';
   return 'submit';
 }
 

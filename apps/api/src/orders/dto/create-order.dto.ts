@@ -16,13 +16,8 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { NormalizeEmail } from '../../common/normalize-email';
-import {
-  MAX_ITEM_QUANTITY,
-  MAX_ORDER_ITEMS,
-  normalizeCouponCode,
-  TOKEN_FORMAT,
-  TOKEN_PATTERN,
-} from '../order-input';
+import { MAX_ITEM_QUANTITY, MAX_ORDER_ITEMS } from '@fena/shared';
+import { normalizeCouponCode, TOKEN_FORMAT, TOKEN_PATTERN } from '../order-input';
 
 export class OrderItemDto {
   @ApiProperty({ example: 'prod_oak_table', maxLength: 100, pattern: TOKEN_PATTERN.source })

@@ -8,10 +8,11 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { Queue } from 'bullmq';
+import { asStack } from '../common/as-stack';
 import { PollingLoop } from '../common/polling-loop';
 import { TimeoutError, withTimeout } from '../common/with-timeout';
 import { ENV, type Env } from '../config/config.module';
-import { databaseNow } from '../orders/payment-deadline';
+import { databaseNow } from '../prisma/database-clock';
 import { PrismaService } from '../prisma/prisma.service';
 import { WRITE_TRANSACTION_OPTIONS } from '../prisma/write-transaction';
 import { QUEUE, type QueueName } from '../queues/queue-names';
@@ -212,8 +213,4 @@ export class OutboxRelayService implements OnApplicationBootstrap, OnModuleDestr
       return { status: 'failed', error: error instanceof Error ? error.message : String(error) };
     }
   }
-}
-
-function asStack(error: unknown): string {
-  return error instanceof Error ? (error.stack ?? error.message) : String(error);
 }

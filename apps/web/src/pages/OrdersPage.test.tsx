@@ -22,6 +22,7 @@ function summary(index: number): OrderSummary {
     currency: 'GBP',
     status: 'open',
     paymentStatus: 'pending',
+    paymentDeadlinePassed: false,
     itemCount: 1,
     lineCount: 1,
   };
@@ -105,6 +106,21 @@ describe('OrdersPage', () => {
     expect(await screen.findByText('1 order for Alice Carter')).toBeInTheDocument();
     const items = within(rows()[0] as HTMLElement).getByRole('cell', { name: /products/ });
     expect(items).toHaveTextContent('4 (2 products)');
+  });
+
+  it('shows an overdue pending order as "Expired, updating…", as the order page does', async () => {
+    stubFetch((call) => {
+      if (call.path.startsWith('/customers/lookup')) return jsonResponse(200, ALICE);
+      const overdue = { ...summary(1), paymentDeadlinePassed: true };
+      return jsonResponse(200, {
+        data: [overdue],
+        meta: { page: 1, pageSize: PAGE_SIZE, total: 1 },
+      });
+    });
+    renderOrders('/orders');
+
+    expect(await screen.findByText('Expired, updating…')).toBeInTheDocument();
+    expect(screen.queryByText('Awaiting payment')).not.toBeInTheDocument();
   });
 
   it('says so when there are no orders yet', async () => {

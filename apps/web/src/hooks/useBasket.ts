@@ -1,9 +1,7 @@
+import { MAX_ITEM_QUANTITY } from '@fena/shared';
 import { useCallback, useEffect, useState } from 'react';
 import type { BasketItem } from '../api/types';
 import { readSession, writeSession } from '../lib/storage';
-
-/** The largest quantity per product the API accepts (MAX_ITEM_QUANTITY there). */
-export const MAX_QUANTITY = 999;
 
 export interface Basket {
   items: BasketItem[];
@@ -25,7 +23,7 @@ const isBasketItem = (value: unknown): value is BasketItem => {
     typeof quantity === 'number' &&
     Number.isInteger(quantity) &&
     quantity >= 1 &&
-    quantity <= MAX_QUANTITY
+    quantity <= MAX_ITEM_QUANTITY
   );
 };
 
@@ -57,7 +55,7 @@ export function useBasket(email: string): Basket {
   }, [state]);
 
   const setQuantity = useCallback((productId: string, quantity: number) => {
-    const wanted = Math.min(Math.max(Math.trunc(quantity), 0), MAX_QUANTITY);
+    const wanted = Math.min(Math.max(Math.trunc(quantity), 0), MAX_ITEM_QUANTITY);
     setState((current) => {
       const exists = current.items.some((item) => item.productId === productId);
       let next: BasketItem[];

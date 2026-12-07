@@ -1,11 +1,12 @@
-import { CATEGORIES, CURRENCIES, type Category, type Currency } from '@fena/shared';
+import {
+  CATEGORIES,
+  CURRENCIES,
+  type Category,
+  type Currency,
+  PRODUCT_NOT_ORDERABLE_REASONS,
+  type ProductNotOrderableReason,
+} from '@fena/shared';
 import { ApiProperty } from '@nestjs/swagger';
-
-export const PRODUCT_NOT_ORDERABLE_REASONS = [
-  'PRODUCT_NOT_AVAILABLE_IN_CURRENCY',
-  'OUT_OF_STOCK',
-] as const;
-export type ProductNotOrderableReason = (typeof PRODUCT_NOT_ORDERABLE_REASONS)[number];
 
 export class ProductDto {
   @ApiProperty({ example: 'prod_headphones' })

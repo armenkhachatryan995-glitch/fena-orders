@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { MAX_QUANTITY, useBasket } from './useBasket';
+import { MAX_ITEM_QUANTITY } from '@fena/shared';
+import { useBasket } from './useBasket';
 
 const ALICE = 'alice@example.test';
 const BRIAN = 'brian@example.test';
@@ -37,7 +38,7 @@ describe('useBasket', () => {
 
     act(() => result.current.setQuantity('prod_usb_cable', 5000));
 
-    expect(result.current.quantityOf('prod_usb_cable')).toBe(MAX_QUANTITY);
+    expect(result.current.quantityOf('prod_usb_cable')).toBe(MAX_ITEM_QUANTITY);
   });
 
   it('survives a reload: a new hook reads what the last one stored', () => {
