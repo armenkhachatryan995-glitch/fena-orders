@@ -23,9 +23,10 @@
 # inline: `API_HOST_PORT=3001 WEB_HOST_PORT=8080 docker compose up`.
 # Postgres and Redis default to 5433 and 6380 so they do not collide with a
 # local Postgres or Redis on the standard ports.
-# Postgres, Redis and SMTP are published on 127.0.0.1 only: they have demo
-# credentials or none, so they must not be reachable from the network the
-# machine is on. They are published at all only for `npm run dev`.
+# Every port is published on 127.0.0.1 only. Postgres, Redis and SMTP have
+# demo credentials or none; the Mailpit inbox shows every email sent, and the
+# API has no authentication and, with ENABLE_SYSTEM_TOOLS, the System tools.
+# None of it may be reachable from the network the machine is on.
 name: fena-orders
 
 # Settings of the API and the worker (one image, one configuration).
@@ -89,7 +90,7 @@ services:
     image: axllent/mailpit:v1.34.1
     ports:
       - '127.0.0.1:${MAILPIT_SMTP_HOST_PORT:-1025}:1025' # SMTP
-      - '${MAILPIT_UI_HOST_PORT:-8025}:8025' # web inbox and HTTP API
+      - '127.0.0.1:${MAILPIT_UI_HOST_PORT:-8025}:8025' # web inbox and HTTP API
     healthcheck:
       test: ['CMD', '/mailpit', 'readyz']
       interval: 5s
@@ -146,6 +147,10 @@ services:
     command: ['node', 'dist/worker.js']
     environment: *app-environment
     init: true
+    # On SIGTERM the worker finishes the jobs in flight. One email send may
+    # take up to 30 s (SEND_TIMEOUT_MS); Docker's default of 10 s would kill it
+    # mid-send, and the email would be sent again once its claim ran out.
+    stop_grace_period: 45s
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -163,8 +168,8 @@ services:
       dockerfile: apps/web/Dockerfile
     image: fena-orders-web
     ports:
-      - '${WEB_HOST_PORT:-5173}:80' # web app; /api/* is forwarded to the API
-      - '${API_HOST_PORT:-3000}:3000' # the API alone (Swagger, curl)
+      - '127.0.0.1:${WEB_HOST_PORT:-5173}:80' # web app; /api/* is forwarded to the API
+      - '127.0.0.1:${API_HOST_PORT:-3000}:3000' # the API alone (Swagger, curl)
     depends_on:
       api:
         condition: service_healthy
