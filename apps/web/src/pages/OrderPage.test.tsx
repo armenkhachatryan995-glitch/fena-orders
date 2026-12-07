@@ -96,6 +96,38 @@ describe('OrderPage', () => {
     expect(screen.queryByRole('button', { name: 'Request refund' })).not.toBeInTheDocument();
   });
 
+  it('shows a discounted line at its discounted amount, with the price before it struck out', async () => {
+    const table = {
+      productId: 'prod_oak_table',
+      productName: 'Oak Dining Table',
+      category: 'furniture' as const,
+      unitPriceMinor: 34900,
+      quantity: 1,
+      subtotalMinor: 34900,
+      discountMinor: 6980,
+      netMinor: 27920,
+      vatMinor: 5584,
+      totalMinor: 33504,
+    };
+    stubFetch(() => jsonResponse(200, order({ lines: [table] })));
+    renderOrderPage('order-1');
+
+    const line = (await screen.findByText('Oak Dining Table')).closest('li') as HTMLElement;
+    expect(line.querySelector('.line-amount')).toHaveTextContent('£279.20');
+    // The full price is still there, marked as removed, with words for screen readers.
+    expect(line.querySelector('del')).toHaveTextContent('£349.00');
+    expect(line).toHaveTextContent(/before discount/);
+  });
+
+  it('shows an undiscounted line at its plain amount, nothing struck out', async () => {
+    stubFetch(() => jsonResponse(200, order()));
+    renderOrderPage('order-1');
+
+    const line = (await screen.findByText('Desk Lamp')).closest('li') as HTMLElement;
+    expect(line.querySelector('.line-amount')).toHaveTextContent('£24.50');
+    expect(line.querySelector('del')).toBeNull();
+  });
+
   it('after a failed payment the order is still payable and the reason is shown', async () => {
     const pending = order();
     const afterFailure: Order = { ...pending, paymentAttempts: [failedAttempt] };

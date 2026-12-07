@@ -148,8 +148,16 @@ function OrderDetails({ id }: { id: string }) {
                         `, discount -${formatMoney(line.discountMinor, data.currency)}`}
                     </p>
                   </div>
+                  {/* The amount after the line's discount (excl. VAT), so a
+                      discounted line never reads as if the coupon was ignored. */}
                   <p className="line-amount numeric">
-                    {formatMoney(line.subtotalMinor, data.currency)}
+                    {line.discountMinor > 0 && (
+                      <del className="line-was">
+                        <span className="visually-hidden">before discount </span>
+                        {formatMoney(line.subtotalMinor, data.currency)}
+                      </del>
+                    )}
+                    {formatMoney(line.netMinor, data.currency)}
                   </p>
                 </li>
               ))}

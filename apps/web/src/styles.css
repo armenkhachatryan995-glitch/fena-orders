@@ -625,6 +625,14 @@ a {
   text-align: right;
 }
 
+/* The price before the line's discount, above the amount actually charged. */
+.line-was {
+  display: block;
+  font-weight: 400;
+  font-size: 0.85em;
+  color: var(--muted);
+}
+
 /* ---------- Choices (radio list) ---------- */
 
 .choices {
