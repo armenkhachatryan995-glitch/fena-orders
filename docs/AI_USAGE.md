@@ -101,6 +101,35 @@ Three more fixes followed the frontend tasks: stale polls hiding the order state
 the quantity limit of backorder products (`1788bcc`), status changes not announced to screen
 readers (`5900070`).
 
+### Full review (four parallel reviewers)
+
+After the build was finished, four reviewers ran at the same time, each on one dimension and
+read-only: security, races and concurrency, performance, and correctness. Their confirmed
+findings were then fixed test first, one commit per group (one with a follow-up). Two of the reviewers' methods are
+worth noting: the performance reviewer measured with `EXPLAIN` on 1 million synthetic orders,
+and the correctness reviewer fuzzed the pricing against an exact reference on 18,909 orders with
+0 mismatches (that check is now a seeded unit test, `pricing.property.spec.ts`).
+
+| What was wrong                                                                                                      | Fix                  |
+| ------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| A send cut off at 30 s gave its claim back but could still be delivered: the retry sent a second copy               | `59ba87f`            |
+| "Your order is confirmed" could be sent after the order was refunded                                                | `59ba87f`            |
+| Sweep and manual retry on the same finished job: BullMQ's refusal to remove a running job became a 500              | `59ba87f`            |
+| `createdAt` and `Refund.requestedAt` came from the instance's clock (Prisma fills `@default(now())` itself)         | `6914efa`, `adc9135` |
+| The order list grouped every order line in the table for a page of 20; "Items" counted lines, not units             | `cff2ee0`            |
+| The relay sorted the whole backlog on every tick; the email sweep read the whole table every minute                 | `cff2ee0`            |
+| Failed jobs were kept in Redis for ever, which runs with `noeviction`                                               | `cff2ee0`            |
+| An oversized or malformed body and a lost database connection were 500s; the 503 claimed nothing was committed      | `d629757`            |
+| Any number of failed payment attempts per order; a NUL in the email retry route gave a 500; `X-Powered-By`          | `d629757`            |
+| Create re-priced the basket and never compared it with the total the customer saw                                   | `3a0a41c`            |
+| 100 rows that always fail kept the expiry and refund sweeps from every newer row                                    | `bbeed29`            |
+| Two "proven overlap" tests did not contend where they said; four risky pairs had no test                            | `bbeed29`            |
+| The list said "Awaiting payment" where the order page said "Expired, updating…"                                     | `bbeed29`            |
+| Mailpit, the web app and the API were published on all interfaces; Docker killed the worker in the middle of a send | `7243c60`            |
+
+`adc9135` was found while fixing, not by a reviewer: spelled `now()`, the new column default was
+read back by Prisma as its own default and planned again in every later migration.
+
 **The clock incident: wrong in a way only running it showed.** All tests were green. Then the
 laptop slept, Docker's clock fell 13 minutes behind the host, and 6 to 8 time-related tests
 failed. This was not a test problem. The deadline was set and enforced on the database clock,
@@ -122,7 +151,8 @@ both directions, and the whole suite passes with the host shifted by 13 minutes 
 
 - Lint, typecheck, unit and integration tests were re-run by the main session after every task
   group, never taken from an agent's report. Counts over time (unit / integration): 86 / 214,
-  87 / 229, 99 / 280, 99 / 304; now 99 API unit, 329 integration, 108 web unit, 2 browser tests.
+  87 / 229, 99 / 280, 99 / 304, 99 / 329; after the full review 110 API unit, 364 integration,
+  114 web unit.
 - Each concurrency test was seen failing with its guard replaced by read-then-write (`c527ece`).
 - Manual runs on the Compose stack: two API and two worker instances, worker stopped, Redis
   stopped. Results are in [ARCHITECTURE.md](ARCHITECTURE.md#verified-behaviour).

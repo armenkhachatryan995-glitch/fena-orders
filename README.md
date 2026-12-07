@@ -33,7 +33,8 @@ The first start builds the images, applies the migrations and seeds the database
 If a port is taken, move it in `.env` or inline, for example
 `API_HOST_PORT=3001 WEB_HOST_PORT=8080 docker compose up --build`. The variables are
 `WEB_HOST_PORT`, `API_HOST_PORT`, `MAILPIT_UI_HOST_PORT`, `MAILPIT_SMTP_HOST_PORT`,
-`POSTGRES_HOST_PORT` (default 5433) and `REDIS_HOST_PORT` (default 6380).
+`POSTGRES_HOST_PORT` (default 5433) and `REDIS_HOST_PORT` (default 6380). Every port is published on
+127.0.0.1 only: the inbox and the System tools are not reachable from the network.
 
 Reset all data: `docker compose down -v`, then start again.
 
@@ -134,17 +135,19 @@ npm run dev
 
 | Command                         | Needs  | What it covers                                                   | Now        |
 | ------------------------------- | ------ | ---------------------------------------------------------------- | ---------- |
-| `npm test`                      | Node   | API unit tests: pricing and rounding, order rules, outbox routes | 99 passed  |
-|                                 |        | Web unit tests: components and pages against a fake `fetch`      | 108 passed |
-| `npm run test:int -w @fena/api` | Docker | API against real Postgres and Redis (Testcontainers), see below  | 329 passed |
+| `npm test`                      | Node   | API unit tests: pricing and rounding, order rules, outbox routes | 110 passed |
+|                                 |        | Web unit tests: components and pages against a fake `fetch`      | 114 passed |
+| `npm run test:int -w @fena/api` | Docker | API against real Postgres and Redis (Testcontainers), see below  | 364 passed |
 | `npm run e2e`                   | Docker | Two browser tests through the whole stack (Playwright, Chromium) | 2 passed   |
 
-Counts are from a run on 2026-12-04. Also: `npm run lint`, `npm run typecheck`.
+Unit and integration counts are from a run on 2026-12-07, the browser count from 2026-12-04.
+Also: `npm run lint`, `npm run typecheck`.
 
 - Integration tests cover the rules (unknown email, missing price, stock, coupons), idempotent
-  create and pay, the races (last item, one coupon in two orders, pay against expire), the
-  outbox relay with Redis not answering, expiry by job and by sweep, email retries, claims and sweep,
-  refunds, and an application clock that disagrees with the database.
+  create and pay, the races (last item, one coupon in two orders, pay against expire, the same
+  key twice at once, pay against refund, stock taken and returned at once), the query plans of
+  the hot queries, the outbox relay with Redis not answering, expiry by job and by sweep, email
+  retries, claims and sweep, refunds, and an application clock that disagrees with the database.
 - The concurrency tests do not just fire requests together. They hold the contended row locked,
   wait until the database reports every request blocked on it, then release them.
 - `npm run e2e` starts a second, empty Compose project on other ports with a 20 second payment

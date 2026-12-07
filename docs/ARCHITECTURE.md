@@ -70,10 +70,11 @@ completes pending refunds and the email sweep queues unsent emails again.
 **Create an order** (`POST /orders`, `Idempotency-Key` required)
 
 1. The web app shows a price from `POST /orders/quote`. Quote and create use the same code.
-2. One transaction: set `expiresAt` from the database clock; validate and price; take stock with
-   one conditional `UPDATE` per product, in product id order; insert the order with a snapshot of
-   prices, VAT rate and coupon; reserve the coupon with a conditional `UPDATE`; insert the outbox
-   row `order.created`.
+2. One transaction: set `expiresAt` from the database clock; validate and price; refuse with
+   `PRICE_CHANGED` if the total differs from the one the customer saw (`expectedTotalMinor`);
+   take stock with one conditional `UPDATE` per product, in product id order; insert the order
+   with a snapshot of prices, VAT rate and coupon; reserve the coupon with a conditional
+   `UPDATE`; insert the outbox row `order.created`.
 3. The relay in a worker reads unpublished rows with `FOR UPDATE SKIP LOCKED`, adds the delayed
    job `expire-<orderId>` and marks the row published. A second publish of the same row adds
    nothing, because the job id is fixed.
@@ -85,7 +86,8 @@ completes pending refunds and the email sweep queues unsent emails again.
    customer's completed counter, inserts a `pending` email notification and the outbox row
    `order.paid`.
 2. The response is sent. No Redis and no SMTP call happened in the request.
-3. A simulated failure only stores a failed attempt; the order stays `pending`.
+3. A simulated failure only stores a failed attempt; the order stays `pending`. After 10 failed
+   attempts the order cannot be paid any more (`TOO_MANY_PAYMENT_ATTEMPTS`) and expires as usual.
 
 **Expire**
 
@@ -100,8 +102,10 @@ completes pending refunds and the email sweep queues unsent emails again.
 **Confirmation email**
 
 1. The relay turns `order.paid` into the job `email-<orderId>`.
-2. The worker claims the notification with one `UPDATE` (a 60 second lease, attempt counter +1),
-   sends outside any transaction with a 30 second limit, then records `sent`.
+2. The worker claims the notification with one `UPDATE` (a 60 second lease, attempt counter +1,
+   only while the order is `paid`), sends outside any transaction with a 30 second limit, then
+   records `sent`. A send cut off by the limit keeps the claim: it may still be delivered, and
+   no retry may send next to it before the lease ends.
 3. Fast tier: a failed send is retried by BullMQ with exponential backoff, `EMAIL_MAX_ATTEMPTS`
    times (by default 5 sends within about 30 seconds). The last attempt marks the notification
    `failed`.
@@ -117,10 +121,17 @@ completes pending refunds and the email sweep queues unsent emails again.
 **Refund** (`POST /orders/:id/refund`)
 
 1. One transaction: `UPDATE ... WHERE paymentStatus = 'paid'` to `refund_pending`, insert the
-   refund row (unique per order), insert the outbox row `refund.requested`. Answer 202.
+   refund row (unique per order), mark a confirmation email that has not gone out as not to be
+   sent, insert the outbox row `refund.requested`. Answer 202. A repeat gets 409 "A refund was
+   already requested".
 2. The job `refund-<orderId>` waits (the simulated provider call), then in one transaction marks
    the refund `completed`, the order `refunded` and `cancelled`, and returns the stock.
 3. A refund sweep completes refunds that are still pending after `REFUND_SWEEP_AFTER_SECONDS`.
+
+The expiry and refund sweeps take the oldest rows first, in batches of 100, and skip for the
+rest of the poll a row that failed, so a batch of rows that always fail cannot hide the newer
+ones. The email sweep needs no such rule: it marks every email it takes as just touched, which
+moves it out of the selection.
 
 ## How the concerns of section 5 are answered
 

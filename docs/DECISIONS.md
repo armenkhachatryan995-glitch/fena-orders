@@ -60,7 +60,8 @@ increments and conditional updates, and in the real project through that code's 
 deadline cannot be paid even if no job has run yet. The delayed job expires it on time; the
 sweep expires it if the job was lost. Rejected: only a job (lost job means stock held for ever);
 only a periodic sweep (late by up to the sweep interval). Refunds and emails have the same pair:
-a job, and a sweep that reads the database.
+a job, and a sweep that reads the database. A sweep works oldest first and skips, for the rest
+of its poll, a row that failed, so rows that always fail cannot hide the newer ones.
 
 **Idempotency keys on create and pay.** The key is stored with a hash of the request. Same key
 and same request returns the first result; same key with a different request is a 409. Refund
@@ -96,18 +97,28 @@ any number of orders. A refund does not give the coupon back, or buying and refu
 discounts. Both are product decisions to confirm with the product manager.
 
 **Email claim with a lease and a fencing token.** The database, not the job id, decides whether
-to send. A worker claims the notification for 60 seconds; the send is cut off at 30. A failure
-is recorded only if the attempt number is still its own. A crashed worker needs no cleanup: the
-lease runs out. Rejected: a transaction held open during SMTP (pins a connection per email).
+to send. A worker claims the notification for 60 seconds; the send is cut off at 30. A send that
+fails gives the claim back at once; one that is cut off keeps it, because it is not cancelled and
+may still be delivered, and the rest of the lease covers it. A failure is recorded only if the
+attempt number is still its own. A crashed worker needs no cleanup: the lease runs out. Only
+emails of `paid` orders are sent: once a refund is requested, "your order is confirmed" would be
+false. Rejected: a transaction held open during SMTP (pins a connection per email).
 
 **Dead-letter only rows that can never be delivered.** An outbox row with an unknown type or a
 malformed payload is marked failed at once so it cannot block newer rows. A row that fails
 because Redis is down is retried without limit: the row is healthy, Redis is not.
 
 **The server computes what the client shows.** Prices come from `POST /orders/quote`;
-`availableActions` and `secondsUntilExpiry` come with the order. The web app never calculates
-money or decides whether an order can be paid. It polls the order every 3 seconds while it can
-still change.
+`availableActions` and `secondsUntilExpiry` come with the order, and the order list says when a
+pending order is past its deadline (`paymentDeadlinePassed`). The web app never calculates money
+or decides whether an order can be paid. It polls the order every 3 seconds while it can still
+change.
+
+**The customer agrees to a total.** `POST /orders` takes the total of the quote on screen
+(`expectedTotalMinor`, optional in the API, always sent by the web app). If the order would cost
+something else (a price or coupon changed in between), it is refused with 409 `PRICE_CHANGED`
+and the new total, before anything is reserved. The idempotency key stays per basket, not per
+total: a retry after a lost answer must find the order it created.
 
 **System tools behind a flag.** `/system` shows internals and has no authentication. With
 `ENABLE_SYSTEM_TOOLS=false` the module is not loaded: the routes are 404 and the API has no
@@ -159,16 +170,24 @@ Counters and email
 
 - Paid: `completedOrdersCount` +1. Expired: `abandonedOrdersCount` +1. A refund changes neither.
 - One confirmation email per order, sent after payment. A failed email never changes the
-  payment or the order.
+  payment or the order. If a refund is requested before it went out, it is not sent at all:
+  it shows as `failed`, "Not sent: the order was refunded first", and cannot be retried.
 
 ## Known limitations
 
 - **No authentication** (out of scope in the brief). Knowing a customer's email is enough:
   `GET /orders?email=` and `GET /customers/lookup?email=` return that customer's name, coupons
   and order ids, and whoever has an order id can read, pay and refund the order. The email also
-  travels in query strings. Order responses do not contain it.
+  travels in query strings. Order responses do not contain it. It is also an abuse path: a
+  script can loop create, pay (simulated success), refund for someone else's email, sending a
+  real confirmation email to that inbox every time (email bombing, and our sender reputation),
+  using up the customer's coupons and inflating `completedOrdersCount`. Authentication and rate
+  limits per email and per IP are must-haves, not only to protect stock.
 - **Email is at-least-once.** If the mail server accepts the message and the worker dies before
-  recording it, the retry sends a duplicate. Never a lost email, possibly a second copy.
+  recording it, the retry sends a duplicate. The same if a send cut off at 30 seconds is
+  delivered after its lease ended. Never a lost email, possibly a second copy.
+- **Mail server errors are stored and logged as they come** (`lastError`, worker log). An SMTP
+  error can contain the recipient's address: personal data in logs.
 - **Email retries end.** Fast tier about 30 seconds, then the sweep every 5 minutes for 24
   hours. After that the email stays `failed` and needs the manual retry, which today is a demo
   tool. Nothing alerts.
@@ -177,6 +196,9 @@ Counters and email
   was lost. Payment is refused from the deadline on in both cases.
 - **Dead-lettered outbox rows** need a person: nothing alerts, the System page shows a count.
 - **Published outbox rows are never deleted.** The table grows; production needs a retention job.
+- **Two partial indexes are raw SQL** (the relay's waiting rows, the dead-letter count): Prisma 6
+  cannot describe them, so `prisma migrate dev` plans to drop them in every new migration. New
+  migrations are created with `--create-only` and that statement deleted (see `schema.prisma`).
 - **Stock can be held without paying.** Unpaid orders reserve stock for the whole window and
   there is no rate limit.
 - **Simulated payment and refund.** The caller chooses the outcome; there is no provider, no

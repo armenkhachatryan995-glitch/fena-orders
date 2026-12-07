@@ -36,7 +36,14 @@ of it is done here. The order is the order in which I would do it.
 - Run migrations as a separate step of the deploy, before the new version starts, never from
   the application. Use expand and contract: add first, deploy, remove later.
 - Connection pooling (PgBouncer or the cloud provider's) and a pool size per instance that
-  fits the database limit. Statement and lock timeouts.
+  fits the database limit. Prisma 6 opens up to `num_physical_cpus × 2 + 1` connections per
+  process by default: 9 on a 4-core host. Six API and four worker processes are then 90 of
+  Postgres's default `max_connections` of 100, before migrations, a console or a deploy that
+  briefly runs old and new side by side. Set `connection_limit` in `DATABASE_URL` per process
+  (for example 5) and size it from the instance counts. A worker needs more than it seems: each
+  of its three queues runs 5 jobs at a time, plus the relay and three sweeps; a pool that is too
+  small shows as `P2024` (a 503 in the API, a retried job in the worker).
+- Statement and lock timeouts.
 - Automated backups with point-in-time recovery, and a restore test on a schedule.
 - No seed in production. The seed is demo data.
 
@@ -53,14 +60,20 @@ of it is done here. The order is the order in which I would do it.
 
 **Security and abuse**
 
-- Rate limits at the load balancer and per customer, especially on order creation: an unpaid
-  order holds stock for the whole payment window.
+- Rate limits at the load balancer, per customer email and per IP, especially on order
+  creation: an unpaid order holds stock for the whole payment window. Without authentication
+  anyone who knows an email can also loop create, pay, refund for it: every loop sends a real
+  confirmation email to that inbox (email bombing, damage to our sender reputation), uses up
+  the customer's coupons and inflates `completedOrdersCount`. Authentication plus these limits
+  are a must, not only for stock.
 - TLS everywhere, CORS limited to the real origin. The API sets three basic headers by hand
-  (`nosniff`, `Referrer-Policy`, `X-Frame-Options`); the full set (CSP, HSTS) comes from
+  (`nosniff`, `Referrer-Policy`, `X-Frame-Options`) and no `X-Powered-By`; nginx sends the same
+  three on the web app's files and hides its version. The full set (CSP, HSTS) comes from
   `helmet` or the edge proxy.
 - Swagger (`/docs`) is public today. In production: behind staff login, or not served at all.
 - Postgres and Redis are not published by the production deployment at all (compose binds
-  them to `127.0.0.1` for development), and they get real credentials.
+  every port, the web app and Mailpit included, to `127.0.0.1` for development), and they get
+  real credentials.
 - Secrets from a secrets manager, not from `.env`. Separate database users for the API, the
   worker and migrations.
 - Dependency and image scanning, automated. `npm audit --omit=dev` on 2026-12-04 reports 7
@@ -81,7 +94,9 @@ of it is done here. The order is the order in which I would do it.
 ## Redis: persistence and what happens if its data is lost
 
 Use a managed Redis with a replica and failover, append-only persistence and `noeviction`
-(BullMQ requires that keys are never evicted).
+(BullMQ requires that keys are never evicted). With `noeviction` a full Redis refuses writes and every queue
+stops, so nothing is kept there for ever: finished jobs go after a day, failed ones after a week
+(at most 10,000 per queue). Postgres holds the state they belonged to.
 
 If Redis loses all its data, no order, payment or refund is lost, because Redis holds only
 jobs and every job can be rebuilt from Postgres:
@@ -99,7 +114,16 @@ jobs and every job can be rebuilt from Postgres:
   partition the table by date so that this is cheap.
 - **Reads.** Send order lists to a read replica. Move from offset to keyset pagination.
 - **Load test** the stock guard and the pay against expire race at production concurrency, and
-  measure lock waits on popular products.
+  measure lock waits on popular products. The stock row of a popular product is a point where
+  orders queue: each create holds its row lock until it commits (order, lines, coupon and
+  outbox row are written after the stock is taken), a few milliseconds, so one product takes
+  roughly 100 to 200 orders a second. Fixes, in order: take the stock last, just before the
+  commit, to shorten the hold; then batch reservations for hot products into one `UPDATE`.
+- **Fewer queries per read.** `GET /orders/:id`, polled every 3 seconds per open order page,
+  runs 6 to 7 queries (the order, one per relation, the database clock). Prisma's
+  `relationJoins` would make it one or two.
+- **Relay batches.** The relay adds one job per row; BullMQ's `addBulk` would make a batch one
+  round trip to Redis.
 - **Worker pools.** Separate worker deployments per queue, so that an email backlog does not
   delay expiry.
 - **Live updates.** Replace polling of the order page with server-sent events if it matters.
@@ -108,7 +132,9 @@ jobs and every job can be rebuilt from Postgres:
 
 - Retention rules for personal data: customer emails in orders, in email logs and in job
   payloads. Jobs carry only the order id (and the deadline) today, so Redis holds no personal
-  data.
+  data. Mail server errors are stored (`EmailNotification.lastError`) and logged as they come,
+  and an SMTP error can contain the recipient's address: redact them or treat the logs as
+  personal data.
 - An audit trail of status changes (who, when, why). Today only the current state, payment
   attempts and the refund row are stored.
 - Payment data stays with the provider; we store references only.
