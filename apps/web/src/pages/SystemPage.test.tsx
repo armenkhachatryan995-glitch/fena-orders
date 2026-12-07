@@ -1,12 +1,12 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SYSTEM_POLL_MS, createQueryClient } from '../api/hooks';
 import type { SystemOverview } from '../api/types';
 import { formatTime } from '../lib/dates';
-import { errorResponse, jsonResponse, stubFetch } from '../test/fetch';
+import { deferredResponse, errorResponse, jsonResponse, settle, stubFetch } from '../test/fetch';
 import { SystemPage } from './SystemPage';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -15,6 +15,8 @@ const ORDER_ID = '3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b';
 
 const overview: SystemOverview = {
   emailFailureMode: false,
+  // Not the usual 8025: the link must follow what the API reports.
+  mailInboxUrl: 'http://localhost:8026',
   outbox: {
     unpublished: 1,
     deadLettered: 1,
@@ -104,7 +106,7 @@ describe('SystemPage', () => {
     expect(within(emailRow).getByText(formatTime('2026-12-04T10:00:31.000Z'))).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Mailpit/ })).toHaveAttribute(
       'href',
-      'http://localhost:8025',
+      'http://localhost:8026',
     );
   });
 
@@ -139,6 +141,45 @@ describe('SystemPage', () => {
     const put = calls.find((call) => call.method === 'PUT');
     expect(put?.path).toBe('/system/email-failure');
     expect(put?.body).toEqual({ enabled: true });
+  });
+
+  it('turns the switch on in the same moment as the click, not a tick later', async () => {
+    stubFetch((call) =>
+      call.method === 'PUT' ? new Promise<Response>(() => undefined) : jsonResponse(200, overview),
+    );
+    renderSystemPage();
+
+    const toggle = await screen.findByRole('switch', { name: /Make email sending fail/ });
+    fireEvent.click(toggle);
+
+    // No await: a controlled checkbox that waits for the request state shows
+    // the old value first, which looks like the switch bouncing back.
+    expect(toggle).toBeChecked();
+  });
+
+  it('keeps the switch on after the request, while the overview is still being reloaded', async () => {
+    const reload = deferredResponse();
+    let gets = 0;
+    stubFetch((call) => {
+      if (call.method === 'PUT') return jsonResponse(200, { enabled: true });
+      gets += 1;
+      // First load answers at once; the reload after the switch is held back.
+      return gets === 1 ? jsonResponse(200, overview) : reload.promise;
+    });
+    renderSystemPage();
+
+    const toggle = await screen.findByRole('switch', { name: /Make email sending fail/ });
+    await userEvent.click(toggle);
+    await waitFor(() => expect(gets).toBeGreaterThan(1));
+    await settle();
+
+    // The API said "enabled: true"; an old overview must not flip it back.
+    expect(toggle).toBeChecked();
+    expect(screen.getByText(/ON: every send fails/)).toBeInTheDocument();
+
+    reload.resolve(jsonResponse(200, { ...overview, emailFailureMode: true }));
+    await settle();
+    expect(toggle).toBeChecked();
   });
 
   it('shows the API message when a retry is not needed', async () => {

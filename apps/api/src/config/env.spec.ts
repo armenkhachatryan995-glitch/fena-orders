@@ -33,6 +33,14 @@ describe('parseEnv', () => {
     expect(env.DATABASE_URL).toBe(valid.DATABASE_URL);
   });
 
+  it('defaults the inbox link and rejects one that is not a URL', () => {
+    expect(parseEnv(valid).MAILPIT_UI_URL).toBe('http://localhost:8025');
+    expect(parseEnv({ ...valid, MAILPIT_UI_URL: 'http://localhost:8026' }).MAILPIT_UI_URL).toBe(
+      'http://localhost:8026',
+    );
+    expect(() => parseEnv({ ...valid, MAILPIT_UI_URL: 'not a url' })).toThrow(/MAILPIT_UI_URL/);
+  });
+
   it('fails fast and names every missing or invalid variable', () => {
     const { DATABASE_URL: _removed, ...rest } = valid;
 

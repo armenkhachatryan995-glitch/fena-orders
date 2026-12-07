@@ -1,7 +1,8 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import { HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import type { Job, Queue } from 'bullmq';
 import { DomainError } from '../common/domain-error';
+import { ENV, type Env } from '../config/config.module';
 import { TimeoutError, withTimeout } from '../common/with-timeout';
 import { type EmailRetryOutcome, EmailRetryService } from '../notifications/email-retry.service';
 import { EMAIL_FAILURE_MODE_SETTING } from '../notifications/email-types';
@@ -40,6 +41,7 @@ export class SystemService {
   private readonly queues: Queue[];
 
   constructor(
+    @Inject(ENV) private readonly env: Env,
     private readonly prisma: PrismaService,
     private readonly emailRetry: EmailRetryService,
     @InjectQueue(QUEUE.orderExpiry) orderExpiry: Queue,
@@ -56,7 +58,7 @@ export class SystemService {
       this.queuesOverview(),
       this.recentEmails(),
     ]);
-    return { emailFailureMode, outbox, queues, emails };
+    return { emailFailureMode, mailInboxUrl: this.env.MAILPIT_UI_URL, outbox, queues, emails };
   }
 
   /** The worker reads the setting before every send, so the switch works at once. */

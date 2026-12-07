@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client';
 import { SYSTEM_POLL_MS, queryKeys, systemToolsDisabled, useSystemOverview } from '../api/hooks';
@@ -7,8 +8,6 @@ import { ErrorBlock, InlineError } from '../components/ErrorBlock';
 import { Badge } from '../components/StatusBadge';
 import { formatTime } from '../lib/dates';
 import { EMAIL_STATUS, type Tone, shortId } from '../lib/labels';
-
-const MAILPIT_URL = 'http://localhost:8025';
 
 const JOB_STATES: JobState[] = ['waiting', 'delayed', 'active', 'completed', 'failed'];
 const JOB_TONE: Record<JobState, Tone> = {
@@ -31,9 +30,17 @@ export function SystemPage() {
   const overview = useSystemOverview();
   const refresh = () => queryClient.invalidateQueries({ queryKey: queryKeys.system() });
 
+  // The value the user just asked for, set in the click handler itself. The
+  // mutation's own state reaches React one tick later, and in between a
+  // controlled checkbox would show the old value: the switch would bounce.
+  const [requestedFailureMode, setRequestedFailureMode] = useState<boolean | null>(null);
   const failureSwitch = useMutation({
     mutationFn: (enabled: boolean) => api.setEmailFailure(enabled),
-    onSettled: refresh,
+    // Held until the overview has been reloaded, so it never shows an old value.
+    onSettled: async () => {
+      await refresh();
+      setRequestedFailureMode(null);
+    },
   });
   const retry = useMutation({
     mutationFn: (orderId: string) => api.retryEmail(orderId),
@@ -57,9 +64,8 @@ export function SystemPage() {
     return <ErrorBlock error={overview.error} onRetry={() => void overview.refetch()} />;
   }
 
-  const { emailFailureMode, outbox, queues, emails } = overview.data;
-  // While the switch request runs, show the state that was asked for.
-  const failureShown = failureSwitch.isPending ? failureSwitch.variables : emailFailureMode;
+  const { emailFailureMode, mailInboxUrl, outbox, queues, emails } = overview.data;
+  const failureShown = requestedFailureMode ?? emailFailureMode;
 
   return (
     <div className="stack-lg">
@@ -68,7 +74,7 @@ export function SystemPage() {
           <h1>System</h1>
           <p>Background work behind the shop. Refreshes every {SYSTEM_POLL_MS / 1_000} seconds.</p>
         </div>
-        <a href={MAILPIT_URL} target="_blank" rel="noreferrer">
+        <a href={mailInboxUrl} target="_blank" rel="noreferrer">
           Open Mailpit (sent emails)
         </a>
       </div>
@@ -93,7 +99,10 @@ export function SystemPage() {
             role="switch"
             checked={failureShown}
             disabled={failureSwitch.isPending}
-            onChange={(event) => failureSwitch.mutate(event.target.checked)}
+            onChange={(event) => {
+              setRequestedFailureMode(event.target.checked);
+              failureSwitch.mutate(event.target.checked);
+            }}
           />
           <span>
             <strong>Make email sending fail on purpose</strong>

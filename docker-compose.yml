@@ -39,6 +39,8 @@ x-app-environment: &app-environment # Fixed: addresses inside the compose networ
   # The browser origin allowed by CORS. The web app calls the API through its
   # own origin (/api), so this only matters for a web app served from elsewhere.
   WEB_ORIGIN: http://localhost:${WEB_HOST_PORT:-5173}
+  # The fake inbox as the browser reaches it; the System page links to it.
+  MAILPIT_UI_URL: http://localhost:${MAILPIT_UI_HOST_PORT:-8025}
   # Tunable from `.env`. The defaults are the same as in .env.example.
   MAIL_FROM: ${MAIL_FROM:-orders@example.test}
   ORDER_EXPIRY_SECONDS: ${ORDER_EXPIRY_SECONDS:-600}

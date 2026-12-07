@@ -225,6 +225,8 @@ export interface SystemEmail {
 
 export interface SystemOverview {
   emailFailureMode: boolean;
+  /** Where the browser opens the fake inbox; only the deployment knows the port. */
+  mailInboxUrl: string;
   outbox: { unpublished: number; deadLettered: number; events: OutboxEvent[] };
   /** `redis: 'unavailable'` means Redis did not answer; `queues` is then empty. */
   queues: { redis: 'ok' | 'unavailable'; queues: QueueOverview[] };

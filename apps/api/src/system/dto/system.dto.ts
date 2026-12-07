@@ -170,6 +170,12 @@ export class SystemOverviewDto {
   @ApiProperty({ description: 'Whether email sends fail on purpose right now.' })
   emailFailureMode!: boolean;
 
+  @ApiProperty({
+    example: 'http://localhost:8025',
+    description: 'Where a browser opens the fake inbox (MAILPIT_UI_URL).',
+  })
+  mailInboxUrl!: string;
+
   @ApiProperty({ type: OutboxOverviewDto })
   outbox!: OutboxOverviewDto;
 

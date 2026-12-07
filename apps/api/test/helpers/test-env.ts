@@ -23,6 +23,8 @@ export const TEST_ENV = {
   REFUND_SWEEP_SECONDS: '60',
   REFUND_SWEEP_AFTER_SECONDS: '120',
   ENABLE_SYSTEM_TOOLS: 'true',
+  // Not the default, so a test can tell the value really comes from here.
+  MAILPIT_UI_URL: 'http://localhost:18025',
   API_PORT: '3000',
   WEB_ORIGIN: 'http://localhost:5173',
 } as const;

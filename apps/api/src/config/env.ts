@@ -38,6 +38,12 @@ const envSchema = z.object({
    */
   REFUND_SWEEP_AFTER_SECONDS: positiveInt,
   ENABLE_SYSTEM_TOOLS: z.enum(['true', 'false']).transform((value) => value === 'true'),
+  /**
+   * Where a browser opens the fake inbox; the System page links to it. Only
+   * the deployment knows the published port, so it comes from here and not
+   * from a constant in the web bundle.
+   */
+  MAILPIT_UI_URL: z.string().url().default('http://localhost:8025'),
   API_PORT: positiveInt,
   WEB_ORIGIN: z.string().url(),
 });

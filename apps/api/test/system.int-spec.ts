@@ -11,6 +11,7 @@ import { QUEUE } from '../src/queues/queue-names';
 import { createTestApp } from './helpers/app';
 import { closeDb, db, dbNow, resetDb } from './helpers/db';
 import { FakeMailer } from './helpers/mailer';
+import { TEST_ENV } from './helpers/test-env';
 import {
   closeQueues,
   redisConnectionCount,
@@ -203,6 +204,7 @@ describe('system demo tools', () => {
       it('is empty and healthy on a fresh system', async () => {
         expect(await overview()).toEqual({
           emailFailureMode: false,
+          mailInboxUrl: TEST_ENV.MAILPIT_UI_URL,
           outbox: { unpublished: 0, deadLettered: 0, events: [] },
           queues: {
             redis: 'ok',
