@@ -1,16 +1,10 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import {
-  Inject,
-  Injectable,
-  Logger,
-  type OnApplicationBootstrap,
-  type OnModuleDestroy,
-} from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { Queue } from 'bullmq';
 import { asStack } from '../common/as-stack';
 import { LAST_ERROR_MAX_LENGTH } from '../common/last-error';
-import { PollingLoop } from '../common/polling-loop';
+import { PollingHost } from '../common/polling-host';
 import { TimeoutError, withTimeout } from '../common/with-timeout';
 import { ENV, type Env } from '../config/config.module';
 import { databaseNow } from '../prisma/database-clock';
@@ -50,12 +44,10 @@ type PublishResult =
  * the row is published again; the fixed job id makes the second add a no-op.
  */
 @Injectable()
-export class OutboxRelayService implements OnApplicationBootstrap, OnModuleDestroy {
-  private readonly logger = new Logger(OutboxRelayService.name);
+export class OutboxRelayService extends PollingHost {
   private readonly queues: Record<QueueName, Queue>;
   private readonly routeConfig: RouteConfig;
   private readonly publishTimeoutMs: number;
-  private readonly loop: PollingLoop;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -64,6 +56,7 @@ export class OutboxRelayService implements OnApplicationBootstrap, OnModuleDestr
     @InjectQueue(QUEUE.email) email: Queue,
     @InjectQueue(QUEUE.refund) refund: Queue,
   ) {
+    super(OutboxRelayService.name, env.OUTBOX_POLL_MS, 'Outbox relay tick failed');
     this.queues = {
       [QUEUE.orderExpiry]: orderExpiry,
       [QUEUE.email]: email,
@@ -74,20 +67,6 @@ export class OutboxRelayService implements OnApplicationBootstrap, OnModuleDestr
       emailBackoffMs: env.EMAIL_BACKOFF_MS,
     };
     this.publishTimeoutMs = env.OUTBOX_PUBLISH_TIMEOUT_MS;
-    this.loop = new PollingLoop(
-      () => this.drain(),
-      env.OUTBOX_POLL_MS,
-      (error) => this.logger.error('Outbox relay tick failed', asStack(error)),
-    );
-  }
-
-  onApplicationBootstrap(): void {
-    this.loop.start();
-  }
-
-  /** First shutdown phase: stop polling and let the tick in flight commit. */
-  async onModuleDestroy(): Promise<void> {
-    await this.loop.stop();
   }
 
   /**
@@ -177,8 +156,8 @@ export class OutboxRelayService implements OnApplicationBootstrap, OnModuleDestr
    * SIGTERM then waits for the batch in flight, not for the whole backlog,
    * and the rows left are published by the next worker.
    */
-  private async drain(): Promise<void> {
-    while (!this.loop.stopping && (await this.tick()) === BATCH_SIZE);
+  protected async drain(): Promise<void> {
+    while (!this.stopping && (await this.tick()) === BATCH_SIZE);
   }
 
   private async publish(row: OutboxRow, now: Date, budgetMs: number): Promise<PublishResult> {

@@ -1,12 +1,6 @@
-import {
-  Inject,
-  Injectable,
-  Logger,
-  type OnApplicationBootstrap,
-  type OnModuleDestroy,
-} from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { asStack } from '../common/as-stack';
-import { PollingLoop } from '../common/polling-loop';
+import { PollingHost } from '../common/polling-host';
 import { TimeoutError } from '../common/with-timeout';
 import { ENV, type Env } from '../config/config.module';
 import { PrismaService } from '../prisma/prisma.service';
@@ -40,29 +34,13 @@ interface EmailSweepResult {
  * System page, and the manual retry still takes it.
  */
 @Injectable()
-export class EmailSweep implements OnApplicationBootstrap, OnModuleDestroy {
-  private readonly logger = new Logger(EmailSweep.name);
-  private readonly loop: PollingLoop;
-
+export class EmailSweep extends PollingHost {
   constructor(
     private readonly prisma: PrismaService,
     private readonly retry: EmailRetryService,
     @Inject(ENV) private readonly env: Env,
   ) {
-    this.loop = new PollingLoop(
-      () => this.drain(),
-      env.EMAIL_SWEEP_SECONDS * 1_000,
-      (error) => this.logger.error('Email sweep failed', asStack(error)),
-    );
-  }
-
-  onApplicationBootstrap(): void {
-    this.loop.start();
-  }
-
-  /** First shutdown phase: stop sweeping and let the sweep in flight finish. */
-  async onModuleDestroy(): Promise<void> {
-    await this.loop.stop();
+    super(EmailSweep.name, env.EMAIL_SWEEP_SECONDS * 1_000, 'Email sweep failed');
   }
 
   /**
@@ -128,7 +106,7 @@ export class EmailSweep implements OnApplicationBootstrap, OnModuleDestroy {
    * is shutting down: SIGTERM waits for one batch, not for the backlog.
    */
   async drain(batchSize = BATCH_SIZE): Promise<void> {
-    while (!this.loop.stopping) {
+    while (!this.stopping) {
       const { taken } = await this.sweep(batchSize);
       if (taken < batchSize) return;
     }

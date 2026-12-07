@@ -1,26 +1,12 @@
-import {
-  Inject,
-  Injectable,
-  Logger,
-  type OnApplicationBootstrap,
-  type OnModuleDestroy,
-} from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { asStack } from '../common/as-stack';
-import { PollingLoop } from '../common/polling-loop';
+import { drainOldestFirst, type OldestFirstSweep, sweepBatch } from '../common/drain-oldest-first';
+import { PollingHost } from '../common/polling-host';
 import { ENV, type Env } from '../config/config.module';
 import { PrismaService } from '../prisma/prisma.service';
 import { RefundProcessingService } from './refund-processing.service';
 
 const BATCH_SIZE = 100;
-/** Most refunds one poll steps over after they failed; see ExpirySweep. */
-const MAX_SKIPPED_PER_POLL = 1_000;
-
-interface RefundSweepResult {
-  /** Stale pending refunds this sweep found, at most the batch size. */
-  selected: number;
-  /** How many of them this sweep completed itself. */
-  completed: number;
-}
 
 /**
  * Safety net for the refund job. The outbox guarantees that the job reaches
@@ -31,36 +17,11 @@ interface RefundSweepResult {
  * `refund_pending` forever. Same shape as ExpirySweep, for the same reason.
  */
 @Injectable()
-export class RefundSweep implements OnApplicationBootstrap, OnModuleDestroy {
-  private readonly logger = new Logger(RefundSweep.name);
-  private readonly loop: PollingLoop;
-
-  constructor(
-    private readonly prisma: PrismaService,
-    private readonly refunds: RefundProcessingService,
-    @Inject(ENV) private readonly env: Env,
-  ) {
-    this.loop = new PollingLoop(
-      () => this.drain(),
-      env.REFUND_SWEEP_SECONDS * 1_000,
-      (error) => this.logger.error('Refund sweep failed', asStack(error)),
-    );
-  }
-
-  onApplicationBootstrap(): void {
-    this.loop.start();
-  }
-
-  /** First shutdown phase: stop sweeping and let the sweep in flight finish. */
-  async onModuleDestroy(): Promise<void> {
-    await this.loop.stop();
-  }
-
+export class RefundSweep extends PollingHost {
   /**
-   * Completes one batch of refunds that have been pending for longer than
-   * `REFUND_SWEEP_AFTER_SECONDS`, longest pending first, and reports how many
-   * it found and how many of those it completed. The age is judged on the
-   * database clock (ONE CLOCK, see orders/payment-deadline.ts).
+   * Refunds that have been pending for longer than
+   * `REFUND_SWEEP_AFTER_SECONDS`, longest pending first. The age is judged on
+   * the database clock (ONE CLOCK, see orders/payment-deadline.ts).
    *
    * The threshold keeps the sweep out of the job's way: a refund that young
    * is still being worked on. It is not what makes the sweep safe, though.
@@ -72,49 +33,42 @@ export class RefundSweep implements OnApplicationBootstrap, OnModuleDestroy {
    * delay: that wait stands in for a call which a real sweep would make too,
    * with the refund id as idempotency key, and waiting it out for every
    * refund of a batch would only slow the recovery down.
-   *
-   * `skipped`: refunds that failed earlier in the same poll, as in
-   * `ExpirySweep.sweep`; this batch adds its own failures.
    */
-  async sweep(batchSize = BATCH_SIZE, skipped: string[] = []): Promise<RefundSweepResult> {
-    const stale = await this.prisma.$queryRaw<{ orderId: string }[]>`
-      SELECT "orderId" FROM "Refund"
-      WHERE "status" = 'pending'
-        AND "requestedAt" <= now() - ${this.env.REFUND_SWEEP_AFTER_SECONDS}::int * interval '1 second'
-        AND "orderId" <> ALL(${skipped}::text[])
-      ORDER BY "requestedAt"
-      LIMIT ${batchSize}`;
+  private readonly refunds: OldestFirstSweep = {
+    select: (batchSize, skipped) =>
+      this.prisma.$queryRaw<{ orderId: string }[]>`
+        SELECT "orderId" FROM "Refund"
+        WHERE "status" = 'pending'
+          AND "requestedAt" <= now() - ${this.env.REFUND_SWEEP_AFTER_SECONDS}::int * interval '1 second'
+          AND "orderId" <> ALL(${skipped}::text[])
+        ORDER BY "requestedAt"
+        LIMIT ${batchSize}`.then((rows) => rows.map(({ orderId }) => orderId)),
+    handle: async (orderId) => (await this.processing.complete(orderId)) === 'completed',
+    // This includes the broken state `complete` refuses to hide: it is
+    // reported on every sweep until someone has looked at it.
+    onError: (orderId, error) =>
+      this.logger.error(`Refund of order ${orderId} could not be completed`, asStack(error)),
+  };
 
-    let completed = 0;
-    for (const { orderId } of stale) {
-      try {
-        if ((await this.refunds.complete(orderId)) === 'completed') completed++;
-      } catch (error) {
-        // One bad refund must not keep the others pending. This includes the
-        // broken state `complete` refuses to hide: it is reported on every
-        // sweep until someone has looked at it.
-        this.logger.error(`Refund of order ${orderId} could not be completed`, asStack(error));
-        skipped.push(orderId);
-      }
-    }
-    return { selected: stale.length, completed };
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly processing: RefundProcessingService,
+    @Inject(ENV) private readonly env: Env,
+  ) {
+    super(RefundSweep.name, env.REFUND_SWEEP_SECONDS * 1_000, 'Refund sweep failed');
   }
 
   /**
-   * One poll: sweeps batch after batch so that a backlog drains at once.
-   * The rules are those of `ExpirySweep.drain`: go on while the batch was
-   * full (counting refunds found, not refunds this sweeper completed), step
-   * over refunds that failed in this poll, stop when a batch brought neither
-   * progress nor a new failure, and stop between batches when the worker is
-   * shutting down.
+   * Completes one batch and reports how many refunds it found and how many
+   * of those it completed itself. `skipped`: as in `ExpirySweep.sweep`.
    */
+  async sweep(batchSize = BATCH_SIZE, skipped: string[] = []) {
+    const { selected, handled } = await sweepBatch(this.refunds, batchSize, skipped);
+    return { selected, completed: handled };
+  }
+
+  /** One poll: batch after batch until the backlog is gone (see drainOldestFirst). */
   async drain(batchSize = BATCH_SIZE): Promise<void> {
-    const skipped: string[] = [];
-    while (!this.loop.stopping && skipped.length < MAX_SKIPPED_PER_POLL) {
-      const failedBefore = skipped.length;
-      const { selected, completed } = await this.sweep(batchSize, skipped);
-      if (selected < batchSize) return;
-      if (completed === 0 && skipped.length === failedBefore) return;
-    }
+    await drainOldestFirst(this.refunds, batchSize, () => this.stopping);
   }
 }
