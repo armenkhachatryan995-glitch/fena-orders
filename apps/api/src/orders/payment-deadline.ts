@@ -23,7 +23,14 @@ import type { DbClient } from '../prisma/db-client';
  *
  * The columns compared with `now()` are `timestamptz` (see schema.prisma), so
  * the comparison is between two moments and does not depend on the TimeZone
- * setting of the database session.
+ * setting of the database session. *
+ * Stored timestamps follow the same rule. Every business timestamp is either
+ * assigned `now()` in SQL (`paidAt`, `sentAt`, leases, outbox marks) or has
+ * the column default `dbgenerated("now()")` (`createdAt` of orders, payment
+ * attempts, emails and outbox rows, `Refund.requestedAt`): Prisma's own
+ * `@default(now())` would be filled in with this instance's clock. The one
+ * exception is `@updatedAt`, which Prisma sets itself; it is shown, never
+ * compared. test/clock-skew.int-spec.ts checks each one against `now()`.
  */
 
 /**

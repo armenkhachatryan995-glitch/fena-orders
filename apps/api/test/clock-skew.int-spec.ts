@@ -2,7 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { createTestApp } from './helpers/app';
 import { restoreAppClock, shiftAppClock } from './helpers/clock';
-import { closeDb, resetDb } from './helpers/db';
+import { closeDb, db, resetDb } from './helpers/db';
 import { setDeadline } from './helpers/orders';
 import { TEST_ENV } from './helpers/test-env';
 
@@ -107,5 +107,38 @@ describe('an API instance whose clock disagrees with the database', () => {
     expect(read.body.availableActions).toEqual(['pay']);
     expect(read.body.secondsUntilExpiry).toBeGreaterThanOrEqual(20);
     expect(read.body.secondsUntilExpiry).toBeLessThanOrEqual(30);
+  });
+
+  /**
+   * Prisma fills `@default(now())` in its query engine, with the clock of the
+   * host it runs on, and sends the value with the INSERT. `shiftAppClock`
+   * cannot show that (the engine is native code and does not read the faked
+   * `Date`), so this checks the stronger property instead: each timestamp is
+   * exactly the `now()` of the transaction that wrote it, the moment the
+   * deadline and the status changes of that transaction were taken from.
+   */
+  it('dates the order, its payment, its refund, its email and their events with the database now() of their transaction', async () => {
+    const created = await place();
+    const id = created.body.id as string;
+    expect((await pay(id)).status).toBe(201);
+    expect((await request(app.getHttpServer()).post(`/orders/${id}/refund`)).status).toBe(202);
+
+    const order = await db.order.findUniqueOrThrow({
+      where: { id },
+      include: { paymentAttempts: true, refund: true, emails: true },
+    });
+    const [createdEvent, paidEvent, refundEvent] = await db.outboxEvent.findMany({
+      orderBy: { createdAt: 'asc' },
+    });
+    const paidAt = order.paidAt?.getTime();
+
+    expect(order.expiresAt.getTime() - order.createdAt.getTime()).toBe(EXPIRY_SECONDS * 1_000);
+    expect(createdEvent?.createdAt).toEqual(order.createdAt);
+    expect(order.paymentAttempts.map((attempt) => attempt.createdAt.getTime())).toEqual([paidAt]);
+    expect(order.emails.map((email) => email.createdAt.getTime())).toEqual([paidAt]);
+    expect(paidEvent?.createdAt.getTime()).toBe(paidAt);
+    // The refund request set `updatedAt` with now() in its transaction.
+    expect(order.refund?.requestedAt).toEqual(order.updatedAt);
+    expect(refundEvent?.createdAt).toEqual(order.updatedAt);
   });
 });

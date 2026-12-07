@@ -41,8 +41,10 @@ columns (need retry loops); SERIALIZABLE (retries everywhere).
 
 **One clock.** Deadlines are set, compared and reported with the database's `now()`:
 `expiresAt`, pay and expire conditions, `secondsUntilExpiry`, the delay of the expiry job, email
-leases. Instances can disagree about the time; they share one database. Columns are
-`timestamptz`, so the session time zone does not matter. Rejected: `Date.now()` in the
+leases. Instances can disagree about the time; they share one database. Stored timestamps too:
+`createdAt` and `Refund.requestedAt` default to the database's `now()` (`dbgenerated`), because
+Prisma's `@default(now())` is filled in with the instance's clock; only `updatedAt` is Prisma's,
+and nothing decides on it. Columns are `timestamptz`, so the session time zone does not matter. Rejected: `Date.now()` in the
 application (a real 13 minute skew showed a new order as not payable).
 
 **Changes to the given data structures.** Coupons moved from the customer record to their own
@@ -163,8 +165,6 @@ Counters and email
   was lost. Payment is refused from the deadline on in both cases.
 - **Dead-lettered outbox rows** need a person: nothing alerts, the System page shows a count.
 - **Published outbox rows are never deleted.** The table grows; production needs a retention job.
-- **`Refund.requestedAt` is the instance's clock** (Prisma's default), although the refund sweep
-  compares it with the database's `now()`: a skewed API moves that 2 minute threshold.
 - **Stock can be held without paying.** Unpaid orders reserve stock for the whole window and
   there is no rate limit.
 - **Simulated payment and refund.** The caller chooses the outcome; there is no provider, no

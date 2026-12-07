@@ -58,6 +58,12 @@ enum EmailStatus {
 /// would convert through the session's TimeZone setting on every such
 /// statement, and a database not configured for UTC would expire orders hours
 /// early or late. test/session-time-zone.int-spec.ts keeps it that way.
+///
+/// ONE CLOCK for timestamps: `@default(now())` is filled in by Prisma's query
+/// engine with the clock of the host it runs on, and sent with the INSERT. So
+/// every business timestamp uses `@default(dbgenerated("now()"))` instead:
+/// Prisma leaves the column out and Postgres sets it to the `now()` of the
+/// transaction. `@updatedAt` is the one exception, see Order.updatedAt.
 model Customer {
   id                   String           @id
   name                 String
@@ -122,7 +128,9 @@ model Order {
   idempotencyKey   String              @unique
   /// Hash of the create request, to detect an idempotency key reused with a different body.
   requestHash      String
-  createdAt        DateTime            @default(now()) @db.Timestamptz(3)
+  createdAt        DateTime            @default(dbgenerated("now()")) @db.Timestamptz(3)
+  /// Prisma sets `@updatedAt` from the instance's clock; the raw SQL
+  /// transitions set it with now(). Shown only, never used for a decision.
   updatedAt        DateTime            @updatedAt @db.Timestamptz(3)
   lines            OrderLine[]
   paymentAttempts  PaymentAttempt[]
@@ -160,7 +168,7 @@ model PaymentAttempt {
   outcome        PaymentOutcome
   failureReason  String?
   idempotencyKey String         @unique
-  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
+  createdAt      DateTime       @default(dbgenerated("now()")) @db.Timestamptz(3)
 
   @@index([orderId])
 }
@@ -171,7 +179,7 @@ model Refund {
   order       Order        @relation(fields: [orderId], references: [id])
   amountMinor Int
   status      RefundStatus @default(pending)
-  requestedAt DateTime     @default(now()) @db.Timestamptz(3)
+  requestedAt DateTime     @default(dbgenerated("now()")) @db.Timestamptz(3)
   completedAt DateTime?    @db.Timestamptz(3)
 
   /// For the refund sweep: pending refunds, longest pending first.
@@ -197,14 +205,11 @@ model EmailNotification {
   /// the worker dies it simply runs out. See NotificationsService.
   claimedUntil   DateTime?   @db.Timestamptz(3)
   /// The two columns below are for the email sweep (see EmailSweep), which
-  /// compares them with the database's `now()`. Never rely on their default
-  /// in code: Prisma fills `@default(now())` in with the clock of the
-  /// instance that runs the query, not the database's (ONE CLOCK). The payment
-  /// sets both from the database clock; the default is there for the migration.
-  createdAt      DateTime    @default(now()) @db.Timestamptz(3)
+  /// compares them with the database's `now()`.
+  createdAt      DateTime    @default(dbgenerated("now()")) @db.Timestamptz(3)
   /// The last time something was done about this email: it was created, a
   /// send attempt began, or the sweep queued it again.
-  lastActivityAt DateTime    @default(now()) @db.Timestamptz(3)
+  lastActivityAt DateTime    @default(dbgenerated("now()")) @db.Timestamptz(3)
 
   @@unique([orderId, type])
   /// For the email sweep: unsent emails, longest idle first.
@@ -224,7 +229,7 @@ model OutboxEvent {
   id          String    @id @default(uuid())
   type        String
   payload     Json
-  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  createdAt   DateTime  @default(dbgenerated("now()")) @db.Timestamptz(3)
   publishedAt DateTime? @db.Timestamptz(3)
   attempts    Int       @default(0)
   failedAt    DateTime? @db.Timestamptz(3)
