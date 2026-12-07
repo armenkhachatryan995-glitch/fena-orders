@@ -11,7 +11,10 @@
 // So this starts a SECOND compose project from the same docker-compose.yml:
 // its own containers, its own (new) volumes, its own host ports and
 // ORDER_EXPIRY_SECONDS=20. The stack you may have running for the demo is not
-// touched, and the tests are repeatable by construction.
+// touched, and the tests are repeatable by construction. Because the stack is
+// this script's own, the resilience specs may stop and start its worker and
+// Redis (E2E_COMPOSE_PROJECT; without it, as against a stack someone else
+// started, those specs skip themselves).
 //
 // 20 seconds is long enough for the lifecycle test (it pays a few seconds
 // after placing the order) and short enough to wait for in the expiry test.
@@ -23,11 +26,9 @@
 // `--video` (`npm run e2e:video`) records the demo videos instead: every test
 // is recorded, slowed down and captioned, and the videos are collected into
 // `videos/` (NN-flow-name.webm, an .mp4 copy when ffmpeg is installed, and
-// videos/index.html to watch them all). In this mode the stack also:
-//   - lets the resilience specs stop and start its worker and Redis
-//     (E2E_COMPOSE_PROJECT; without it those specs skip themselves);
-//   - retries emails with a 1 s backoff instead of 2 s, so the email outage
-//     video shows all five attempts in about 15 seconds instead of 30.
+// videos/index.html to watch them all). In this mode the stack also retries
+// emails with a 1 s backoff instead of 2 s, so the email outage video shows
+// all five attempts in about 15 seconds instead of 30.
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
@@ -65,7 +66,8 @@ const env = {
   E2E_BASE_URL: `http://localhost:${PORTS.web}`,
   E2E_API_URL: `http://localhost:${PORTS.api}`,
   E2E_MAILPIT_URL: `http://localhost:${PORTS.mailpitUi}`,
-  ...(video ? { E2E_VIDEO: '1', E2E_COMPOSE_PROJECT: PROJECT, EMAIL_BACKOFF_MS: '1000' } : {}),
+  E2E_COMPOSE_PROJECT: PROJECT,
+  ...(video ? { E2E_VIDEO: '1', EMAIL_BACKOFF_MS: '1000' } : {}),
 };
 
 /** Runs a command, shows its output, returns its exit code. */

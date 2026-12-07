@@ -135,12 +135,12 @@ npm run dev
 
 | Command                         | Needs  | What it covers                                                   | Now        |
 | ------------------------------- | ------ | ---------------------------------------------------------------- | ---------- |
-| `npm test`                      | Node   | API unit tests: pricing and rounding, order rules, outbox routes | 110 passed |
-|                                 |        | Web unit tests: components and pages against a fake `fetch`      | 114 passed |
+| `npm test`                      | Node   | API unit tests: pricing and rounding, order rules, outbox routes | 111 passed |
+|                                 |        | Web unit tests: components and pages against a fake `fetch`      | 118 passed |
 | `npm run test:int -w @fena/api` | Docker | API against real Postgres and Redis (Testcontainers), see below  | 364 passed |
-| `npm run e2e`                   | Docker | Browser tests of every flow through the whole stack (Playwright) | 7 passed   |
+| `npm run e2e`                   | Docker | Browser tests of every flow through the whole stack (Playwright) | 9 passed   |
 
-Unit and integration counts are from a run on 2026-12-07, the browser count from 2026-12-04.
+Counts are from a run on 2026-12-07.
 Also: `npm run lint`, `npm run typecheck`.
 
 - Integration tests cover the rules (unknown email, missing price, stock, coupons), idempotent
@@ -153,10 +153,10 @@ Also: `npm run lint`, `npm run typecheck`.
 - `npm run e2e` starts a second, empty Compose project on other ports with a 20 second payment
   window, runs the browser tests and removes it. Before the first run:
   `npx playwright install chromium`. The two resilience tests (worker down, Redis down) stop
-  containers, so they run only in video mode and are skipped here.
-- `npm run e2e:video` runs the same tests slowed down with step captions, including the
-  resilience ones, and writes one video per flow to `videos/` (open `videos/index.html`). About
-  9 minutes.
+  and start containers of that project; run against any other stack
+  (`npm run test:e2e -w @fena/web`) they skip themselves.
+- `npm run e2e:video` runs the same tests slowed down with step captions and writes one video
+  per flow to `videos/` (open `videos/index.html`). About 9 minutes.
 - CI (`.github/workflows/ci.yml`) runs lint, typecheck, all tests and the builds.
 
 ## Project layout

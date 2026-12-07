@@ -5,9 +5,9 @@ import { test } from '@playwright/test';
 
 /**
  * Stopping and starting services of the e2e compose stack, for the
- * resilience demos. Only when `npm run e2e:video` started that stack (it sets
- * E2E_COMPOSE_PROJECT): a test must never stop services of a stack it did not
- * start, such as the one someone is using for a demo.
+ * resilience tests. Only when `npm run e2e` (or `e2e:video`) started that
+ * stack (it sets E2E_COMPOSE_PROJECT): a test must never stop services of a
+ * stack it did not start, such as the one someone is using for a demo.
  */
 
 const PROJECT = process.env.E2E_COMPOSE_PROJECT;
@@ -16,7 +16,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 export function skipUnlessComposeControl(): void {
   test.skip(
     !PROJECT,
-    'Demo only: stops and starts services of the stack. Runs under `npm run e2e:video`, ' +
+    'Stops and starts services of the stack. Runs under `npm run e2e`, ' +
       'which starts its own compose project for it.',
   );
 }
