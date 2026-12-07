@@ -37,7 +37,13 @@ describe('hashOrderInput', () => {
     expect(hash(withoutCoupon)).toBe(hash({ ...base, couponCode: null }));
   });
 
+  it('is unchanged by an absent expected total, so keys stored before it existed still replay', () => {
+    expect(hash(base)).toBe(hash({ ...base, expectedTotalMinor: null }));
+    expect(hash(base)).toBe('5322f2e634729a3c706b72166efee4989d3ce2f93deddd84b8e98f11016b2dc4');
+  });
+
   it.each([
+    ['expected total', { ...base, expectedTotalMinor: 1234 }],
     ['email', { ...base, email: 'emma@example.test' }],
     ['quantity', { ...base, items: [base.items[0]!, { productId: 'prod_a', quantity: 2 }] }],
     ['product', { ...base, items: [base.items[0]!, { productId: 'prod_c', quantity: 1 }] }],

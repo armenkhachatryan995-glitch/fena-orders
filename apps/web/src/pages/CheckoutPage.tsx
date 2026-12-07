@@ -3,7 +3,7 @@ import { useId, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ApiError, api, hasCode } from '../api/client';
 import { queryKeys, useProducts } from '../api/hooks';
-import type { Customer, OrderRequest } from '../api/types';
+import type { Customer, OrderRequest, PlaceOrderRequest } from '../api/types';
 import { Basket } from '../components/Basket';
 import { CouponPicker } from '../components/CouponPicker';
 import { ErrorBlock, InlineError } from '../components/ErrorBlock';
@@ -135,8 +135,11 @@ function Checkout({ customer }: { customer: Customer }) {
 
   /** True from a submit until its answer: see `submit`. */
   const submitting = useRef(false);
+  // The key follows the basket, not the total: a retry of an order whose
+  // answer was lost must find that order, even if the price changed since.
   const place = useMutation({
-    mutationFn: (orderRequest: OrderRequest) => api.createOrder(orderRequest, keyFor(orderRequest)),
+    mutationFn: (orderRequest: PlaceOrderRequest) =>
+      api.createOrder(orderRequest, keyFor(orderRequest)),
     onSuccess: (order) => {
       queryClient.setQueryData(queryKeys.order(order.id), order);
       basket.clear();
@@ -206,7 +209,9 @@ function Checkout({ customer }: { customer: Customer }) {
     // the same key and still create one order; this just avoids the noise.)
     if (!canPlace || submitting.current) return;
     submitting.current = true;
-    place.mutate(request);
+    // The total on screen: the server refuses (PRICE_CHANGED) rather than
+    // charge another amount; `onSettled` then asks for a new quote.
+    place.mutate({ ...request, expectedTotalMinor: quote.data.totalMinor });
   };
 
   return (

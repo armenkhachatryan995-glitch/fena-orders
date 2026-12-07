@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -164,6 +164,37 @@ describe('CheckoutPage', () => {
     });
     expect(keyOf(creates[1])).toBeTruthy();
     expect(keyOf(creates[1])).not.toBe(keyOf(creates[0]));
+  });
+
+  it('sends the total on screen; on PRICE_CHANGED says so by the button and shows the new price', async () => {
+    let quotes = 0;
+    let creates = 0;
+    const calls = stubApi((call) => {
+      if (isQuote(call)) return jsonResponse(200, quoteWithTotal(++quotes === 1 ? 2940 : 3100));
+      if (!isCreate(call)) return undefined;
+      return ++creates === 1
+        ? errorResponse(409, 'PRICE_CHANGED', 'The total of this order has changed', {
+            expectedTotalMinor: 2940,
+            totalMinor: 3100,
+          })
+        : jsonResponse(201, order({ id: 'order-789' }));
+    });
+    renderCheckout(LAMP);
+    expect(await screen.findByText('£29.40')).toBeInTheDocument();
+
+    await userEvent.click(await placeOrderButton());
+
+    const summary = screen.getByRole('region', { name: 'Summary' });
+    expect(
+      await within(summary).findByText('The total of this order has changed'),
+    ).toBeInTheDocument();
+    // The quote is asked again, and the new price replaces the old one.
+    expect(await within(summary).findByText('£31.00')).toBeInTheDocument();
+    expect(calls.filter(isCreate)[0]?.body).toMatchObject({ expectedTotalMinor: 2940 });
+
+    await userEvent.click(await placeOrderButton());
+    expect(await screen.findByText('Order page order-789')).toBeInTheDocument();
+    expect(calls.filter(isCreate)[1]?.body).toMatchObject({ expectedTotalMinor: 3100 });
   });
 
   it('sends one request for a double click', async () => {

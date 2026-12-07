@@ -6,6 +6,7 @@ import type {
   OrderRequest,
   PaymentRequestOutcome,
   PaymentResult,
+  PlaceOrderRequest,
   ProductList,
   Quote,
   SystemOverview,
@@ -149,7 +150,7 @@ export const api = {
     request<Quote>('/orders/quote', { method: 'POST', body, signal }),
 
   /** 201 the first time, 200 with the same order when the key is replayed. */
-  createOrder: (body: OrderRequest, idempotencyKey: string) =>
+  createOrder: (body: PlaceOrderRequest, idempotencyKey: string) =>
     request<Order>('/orders', { method: 'POST', body, idempotencyKey }),
 
   getOrder: (id: string, signal?: AbortSignal) =>

@@ -95,6 +95,18 @@ export class CreateOrderService {
     // 2. Validate and price inside the transaction.
     const draft = await this.drafts.buildNormalized(input, tx);
 
+    // The customer agreed to the total of the quote on screen. If a price or
+    // coupon changed since, charging another amount without asking would be
+    // wrong: refuse before anything is written.
+    if (input.expectedTotalMinor !== null && input.expectedTotalMinor !== draft.totalMinor) {
+      throw new DomainError(
+        'PRICE_CHANGED',
+        'The total of this order has changed since it was shown; check the new total',
+        HttpStatus.CONFLICT,
+        { expectedTotalMinor: input.expectedTotalMinor, totalMinor: draft.totalMinor },
+      );
+    }
+
     // 3. Reserve stock; throws and rolls everything back when a line is short.
     await this.stock.reserve(tx, draft.lines);
 

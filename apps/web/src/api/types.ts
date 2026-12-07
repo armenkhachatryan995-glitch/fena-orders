@@ -61,6 +61,11 @@ export interface OrderRequest {
   couponCode: string | null;
 }
 
+/** An order request with the total of the quote the customer saw (409 PRICE_CHANGED otherwise). */
+export interface PlaceOrderRequest extends OrderRequest {
+  expectedTotalMinor: number;
+}
+
 export interface AppliedCoupon {
   code: string;
   discountPercentage: number;

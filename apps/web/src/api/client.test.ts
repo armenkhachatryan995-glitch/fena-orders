@@ -94,6 +94,7 @@ describe('api client', () => {
       email: 'alice@example.test',
       items: [{ productId: 'prod_desk_lamp', quantity: 2 }],
       couponCode: 'WELCOME10',
+      expectedTotalMinor: 5292,
     };
 
     await api.createOrder(body, 'key-0123456789abcdef');

@@ -370,6 +370,66 @@ describe('POST /orders', () => {
     });
   });
 
+  describe('expectedTotalMinor: the total the customer saw', () => {
+    const quotedTotal = async () => {
+      const quote = await request(app.getHttpServer()).post('/orders/quote').send(aliceBasket);
+      expect(quote.status).toBe(200);
+      return quote.body.totalMinor as number;
+    };
+
+    it('creates the order when it matches the server total', async () => {
+      const response = await create({ ...aliceBasket, expectedTotalMinor: await quotedTotal() });
+
+      expect(response.status).toBe(201);
+    });
+
+    it('answers 409 PRICE_CHANGED with the new total and takes nothing when it differs', async () => {
+      const total = await quotedTotal();
+      const stockBefore = await stockOf('prod_oak_table');
+
+      const response = await create({ ...aliceBasket, expectedTotalMinor: total - 100 });
+
+      expect(response.status).toBe(409);
+      expect(response.body.error).toMatchObject({
+        code: 'PRICE_CHANGED',
+        details: { expectedTotalMinor: total - 100, totalMinor: total },
+      });
+      expect(await db.order.count()).toBe(0);
+      expect(await db.outboxEvent.count()).toBe(0);
+      expect(await stockOf('prod_oak_table')).toBe(stockBefore);
+      expect((await coupon('cus_alice', 'SOFA20')).reservedByOrderId).toBeNull();
+    });
+
+    it('is part of the request: the same key with another expected total is a different request', async () => {
+      const total = await quotedTotal();
+      const key = newKey();
+      expect((await create({ ...aliceBasket, expectedTotalMinor: total }, key)).status).toBe(201);
+
+      expect((await create({ ...aliceBasket, expectedTotalMinor: total }, key)).status).toBe(200);
+      const other = await create({ ...aliceBasket, expectedTotalMinor: total + 1 }, key);
+      expect(other.status).toBe(409);
+      expect(other.body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+    });
+
+    it.each([-1, 1.5, '100'])(
+      'is refused when it is not a whole number of minor units (%p)',
+      async (value) => {
+        const response = await create({ ...aliceBasket, expectedTotalMinor: value });
+
+        expect(response.status).toBe(422);
+        expect(response.body.error.code).toBe('VALIDATION_FAILED');
+      },
+    );
+
+    it('is not accepted by the quote, which has no total to compare with', async () => {
+      const response = await request(app.getHttpServer())
+        .post('/orders/quote')
+        .send({ ...aliceBasket, expectedTotalMinor: 1 });
+
+      expect(response.status).toBe(422);
+    });
+  });
+
   describe('stock', () => {
     it('answers 409 OUT_OF_STOCK and persists nothing', async () => {
       const response = await create({

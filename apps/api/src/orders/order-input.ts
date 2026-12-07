@@ -13,6 +13,8 @@ export interface OrderInput {
   email: string;
   items: { productId: string; quantity: number }[];
   couponCode?: string | null;
+  /** The total the customer saw (only on create); see CreateOrderService. */
+  expectedTotalMinor?: number | null;
 }
 
 /** The canonical form of an order request: equal requests normalise to equal values. */
@@ -21,6 +23,7 @@ export interface NormalizedOrderInput {
   /** One entry per product, quantities summed, first-appearance order kept. */
   items: { productId: string; quantity: number }[];
   couponCode: string | null;
+  expectedTotalMinor: number | null;
 }
 
 /**
@@ -67,6 +70,7 @@ export function normalizeOrderInput(input: OrderInput): NormalizedOrderInput {
     email: normalizeEmail(input.email),
     items: [...quantities].map(([productId, quantity]) => ({ productId, quantity })),
     couponCode: input.couponCode ? normalizeCouponCode(input.couponCode) : null,
+    expectedTotalMinor: input.expectedTotalMinor ?? null,
   };
 }
 
@@ -75,11 +79,19 @@ export function normalizeOrderInput(input: OrderInput): NormalizedOrderInput {
  * idempotency key is a replay only when the hashes match. Items are sorted so
  * the order in which the client lists products does not matter.
  */
-export function hashOrderInput({ email, items, couponCode }: NormalizedOrderInput): string {
+export function hashOrderInput({
+  email,
+  items,
+  couponCode,
+  expectedTotalMinor,
+}: NormalizedOrderInput): string {
   const canonical = {
     email,
     items: [...items].sort(byProductId).map(({ productId, quantity }) => [productId, quantity]),
     couponCode,
+    // Only when sent: the hash of a request without it stays what it was
+    // before the field existed, so those stored keys still replay.
+    ...(expectedTotalMinor === null ? {} : { expectedTotalMinor }),
   };
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }

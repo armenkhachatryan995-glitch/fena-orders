@@ -28,7 +28,7 @@ import {
   IdempotencyKey,
 } from '../common/idempotency';
 import { CreateOrderService } from './create-order.service';
-import { CreateOrderDto } from './dto/create-order.dto';
+import { CreateOrderDto, PlaceOrderDto } from './dto/create-order.dto';
 import { ListOrdersQueryDto, OrderListDto } from './dto/list-orders.dto';
 import { OrderDto } from './dto/order-response';
 import { QuoteDto } from './dto/quote.dto';
@@ -106,7 +106,9 @@ export class OrdersController {
     description: 'CUSTOMER_NOT_FOUND, PRODUCT_NOT_FOUND or COUPON_NOT_FOUND.',
   })
   @ApiConflictResponse({
-    description: 'OUT_OF_STOCK, COUPON_ALREADY_USED or IDEMPOTENCY_KEY_REUSED.',
+    description:
+      'OUT_OF_STOCK, COUPON_ALREADY_USED, IDEMPOTENCY_KEY_REUSED, or PRICE_CHANGED (the total ' +
+      'differs from `expectedTotalMinor`; `details.totalMinor` is the new one).',
   })
   @ApiUnprocessableEntityResponse({
     description:
@@ -117,7 +119,7 @@ export class OrdersController {
   })
   async create(
     @IdempotencyKey() idempotencyKey: string,
-    @Body() body: CreateOrderDto,
+    @Body() body: PlaceOrderDto,
     @Res({ passthrough: true }) response: Response,
   ): Promise<OrderDto> {
     const { order, created } = await this.createOrder.create(body, idempotencyKey);

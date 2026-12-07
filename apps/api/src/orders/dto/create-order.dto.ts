@@ -80,3 +80,19 @@ export class CreateOrderDto {
   @Matches(TOKEN_PATTERN, { message: `couponCode may only contain ${TOKEN_FORMAT}` })
   couponCode?: string | null;
 }
+
+/** Body of `POST /orders`: the quote's body, plus the total the customer agreed to. */
+export class PlaceOrderDto extends CreateOrderDto {
+  @ApiPropertyOptional({
+    type: Number,
+    nullable: true,
+    example: 37986,
+    description:
+      'The total (minor units) of the quote the customer saw. When given and the order would ' +
+      'cost something else, the order is refused with 409 PRICE_CHANGED and nothing is reserved.',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  expectedTotalMinor?: number | null;
+}
