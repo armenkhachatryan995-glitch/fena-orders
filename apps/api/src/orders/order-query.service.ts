@@ -36,13 +36,29 @@ export class OrderQueryService {
           currency: true,
           status: true,
           paymentStatus: true,
-          _count: { select: { lines: true } },
         },
       }),
     ]);
 
+    // One indexed query for the lines of this page. Not Prisma's `_count`:
+    // that joins a GROUP BY over every line in the table, whatever the page.
+    const counts = await this.prisma.orderLine.groupBy({
+      by: ['orderId'],
+      where: { orderId: { in: rows.map((row) => row.id) } },
+      _count: { _all: true },
+      _sum: { quantity: true },
+    });
+    const byOrder = new Map(counts.map((count) => [count.orderId, count]));
+
     return {
-      data: rows.map(({ _count, ...row }) => ({ ...row, itemCount: _count.lines })),
+      data: rows.map((row) => {
+        const count = byOrder.get(row.id);
+        return {
+          ...row,
+          itemCount: count?._sum.quantity ?? 0,
+          lineCount: count?._count._all ?? 0,
+        };
+      }),
       meta: { page, pageSize, total },
     };
   }

@@ -21,10 +21,14 @@ import { QUEUE } from './queue-names';
           maxRetriesPerRequest: null,
         },
         defaultJobOptions: {
-          // Finished jobs stay a day for inspection; failed jobs stay until
-          // someone looks at them or retries them.
+          // Finished jobs stay a day for inspection, failed jobs a week (and
+          // at most 10,000 per queue). Not for ever: Redis runs with
+          // noeviction, and a full Redis stops every queue. Nothing needs an
+          // old failed job: Postgres holds the state of every email, refund
+          // and expiry, the sweeps work from it, and the manual email retry
+          // adds a new job when the failed one is gone.
           removeOnComplete: { age: 86_400, count: 1_000 },
-          removeOnFail: false,
+          removeOnFail: { age: 7 * 86_400, count: 10_000 },
         },
       }),
     }),

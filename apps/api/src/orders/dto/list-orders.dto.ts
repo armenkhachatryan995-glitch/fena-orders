@@ -54,8 +54,11 @@ export class OrderSummaryDto {
   @ApiProperty({ enum: PAYMENT_STATUSES })
   paymentStatus!: PaymentStatus;
 
-  @ApiProperty({ example: 2, description: 'Number of lines (distinct products) in the order.' })
+  @ApiProperty({ example: 4, description: 'Number of units in the order (sum of quantities).' })
   itemCount!: number;
+
+  @ApiProperty({ example: 2, description: 'Number of lines (distinct products) in the order.' })
+  lineCount!: number;
 }
 
 export class PageMetaDto {

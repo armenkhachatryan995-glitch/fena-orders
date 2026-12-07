@@ -103,6 +103,9 @@ function Orders({ customer }: { customer: Customer }) {
                 <td data-label="Placed">{formatDateTime(order.createdAt)}</td>
                 <td data-label="Items" className="numeric">
                   {order.itemCount}
+                  {order.lineCount > 1 && (
+                    <span className="muted"> ({order.lineCount} products)</span>
+                  )}
                 </td>
                 <td data-label="Order status">
                   <OrderStatusBadge status={order.status} />

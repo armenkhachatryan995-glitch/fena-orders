@@ -23,6 +23,7 @@ function summary(index: number): OrderSummary {
     status: 'open',
     paymentStatus: 'pending',
     itemCount: 1,
+    lineCount: 1,
   };
 }
 
@@ -90,6 +91,20 @@ describe('OrdersPage', () => {
     ).toHaveAttribute('href', '/orders/00000001-9a4d-4e6f-8b7a-1c2d3e4f5a6b');
     // One page: nothing to page through.
     expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument();
+  });
+
+  it('counts units under Items, and names the products when there are several', async () => {
+    stubFetch((call) => {
+      if (call.path.startsWith('/customers/lookup')) return jsonResponse(200, ALICE);
+      // 3 cables and a table: 4 items in 2 lines.
+      const order = { ...summary(1), itemCount: 4, lineCount: 2 };
+      return jsonResponse(200, { data: [order], meta: { page: 1, pageSize: PAGE_SIZE, total: 1 } });
+    });
+    renderOrders('/orders');
+
+    expect(await screen.findByText('1 order for Alice Carter')).toBeInTheDocument();
+    const items = within(rows()[0] as HTMLElement).getByRole('cell', { name: /products/ });
+    expect(items).toHaveTextContent('4 (2 products)');
   });
 
   it('says so when there are no orders yet', async () => {

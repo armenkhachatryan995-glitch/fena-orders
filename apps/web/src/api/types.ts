@@ -145,7 +145,10 @@ export interface OrderSummary {
   currency: Currency;
   status: OrderStatus;
   paymentStatus: PaymentStatus;
+  /** Units in the order (sum of the quantities). */
   itemCount: number;
+  /** Lines (distinct products) in the order. */
+  lineCount: number;
 }
 
 export interface OrderList {

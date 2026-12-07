@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client';
-import { queryKeys, systemToolsDisabled, useSystemOverview } from '../api/hooks';
+import { SYSTEM_POLL_MS, queryKeys, systemToolsDisabled, useSystemOverview } from '../api/hooks';
 import type { Job, JobState, OutboxEvent, QueueOverview, SystemEmail } from '../api/types';
 import { ErrorBlock, InlineError } from '../components/ErrorBlock';
 import { Badge } from '../components/StatusBadge';
@@ -66,7 +66,7 @@ export function SystemPage() {
       <div className="page-header">
         <div>
           <h1>System</h1>
-          <p>Background work behind the shop. Refreshes every 2 seconds.</p>
+          <p>Background work behind the shop. Refreshes every {SYSTEM_POLL_MS / 1_000} seconds.</p>
         </div>
         <a href={MAILPIT_URL} target="_blank" rel="noreferrer">
           Open Mailpit (sent emails)

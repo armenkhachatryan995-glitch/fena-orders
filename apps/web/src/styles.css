@@ -1080,7 +1080,7 @@ a {
   align-items: start;
 }
 
-/* Counters keep their place and width while the numbers change every 2 s. */
+/* Counters keep their place and width while the numbers change every few seconds. */
 .counts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));

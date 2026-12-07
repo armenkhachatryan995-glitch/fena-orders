@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { createTestApp } from './helpers/app';
+import { PrismaService } from '../src/prisma/prisma.service';
 import { closeDb, db, dbNow, resetDb } from './helpers/db';
 import { setDeadline } from './helpers/orders';
 
@@ -72,7 +73,8 @@ describe('reading orders', () => {
           currency: 'GBP',
           status: 'open',
           paymentStatus: 'pending',
-          itemCount: 1,
+          itemCount: 2,
+          lineCount: 1,
         },
         {
           id: middle.id,
@@ -81,7 +83,8 @@ describe('reading orders', () => {
           currency: 'GBP',
           status: 'open',
           paymentStatus: 'pending',
-          itemCount: 2,
+          itemCount: 4,
+          lineCount: 2,
         },
         {
           id: oldest.id,
@@ -91,8 +94,41 @@ describe('reading orders', () => {
           status: 'open',
           paymentStatus: 'pending',
           itemCount: 1,
+          lineCount: 1,
         },
       ]);
+    });
+
+    it('counts the lines of the page only, never grouping every order line in the table', async () => {
+      const queries: string[] = [];
+      const logged = await createTestApp((builder) =>
+        builder.overrideProvider(PrismaService).useFactory({
+          factory: () => {
+            const prisma = new PrismaService({ log: [{ emit: 'event', level: 'query' }] });
+            prisma.$on('query' as never, (event: { query: string }) => queries.push(event.query));
+            return prisma;
+          },
+        }),
+      );
+      try {
+        await place('alice@example.test', [item('prod_oak_table'), item('prod_usb_cable', 3)]);
+        queries.length = 0;
+
+        const response = await request(logged.getHttpServer())
+          .get('/orders')
+          .query({ email: 'alice@example.test' });
+
+        expect(response.body.data).toEqual([
+          expect.objectContaining({ itemCount: 4, lineCount: 2 }),
+        ]);
+        const lineQueries = queries.filter((query) => query.includes('"OrderLine"'));
+        expect(lineQueries).not.toHaveLength(0);
+        // Prisma's `_count` joins a GROUP BY over the whole table (600 ms at
+        // 3 million lines for a page of 20); the page's ids keep it on the index.
+        for (const query of lineQueries) expect(query).toMatch(/"orderId" IN \(/);
+      } finally {
+        await logged.close();
+      }
     });
 
     it('shows the current statuses', async () => {

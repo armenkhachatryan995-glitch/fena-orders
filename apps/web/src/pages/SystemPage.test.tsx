@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createQueryClient } from '../api/hooks';
+import { SYSTEM_POLL_MS, createQueryClient } from '../api/hooks';
 import type { SystemOverview } from '../api/types';
 import { formatTime } from '../lib/dates';
 import { errorResponse, jsonResponse, stubFetch } from '../test/fetch';
@@ -106,6 +106,14 @@ describe('SystemPage', () => {
       'href',
       'http://localhost:8025',
     );
+  });
+
+  it('says how often it refreshes: every 5 seconds, a light load for a page left open', async () => {
+    stubFetch(() => jsonResponse(200, overview));
+    renderSystemPage();
+
+    expect(await screen.findByText(/Refreshes every 5 seconds\./)).toBeInTheDocument();
+    expect(SYSTEM_POLL_MS).toBe(5_000);
   });
 
   it('marks Redis as unavailable instead of failing', async () => {

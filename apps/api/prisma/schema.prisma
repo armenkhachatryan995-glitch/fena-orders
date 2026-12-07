@@ -139,7 +139,8 @@ model Order {
   refund           Refund?
   emails           EmailNotification[]
 
-  @@index([customerId, createdAt(sort: Desc)])
+  /// The order list: one customer, newest first, id breaks ties.
+  @@index([customerId, createdAt(sort: Desc), id(sort: Desc)])
   @@index([paymentStatus, expiresAt])
 }
 
@@ -214,8 +215,11 @@ model EmailNotification {
   lastActivityAt DateTime    @default(dbgenerated("transaction_timestamp()")) @db.Timestamptz(3)
 
   @@unique([orderId, type])
-  /// For the email sweep: unsent emails, longest idle first.
+  /// For the email sweep: unsent emails, longest idle first. The sweep asks
+  /// for `status IN ('pending', 'failed')`: `<> 'sent'` cannot use it.
   @@index([status, lastActivityAt])
+  /// The newest emails on the System page.
+  @@index([createdAt, id])
 }
 
 /// Written in the same transaction as the state change it announces;
@@ -237,10 +241,17 @@ model OutboxEvent {
   failedAt    DateTime? @db.Timestamptz(3)
   lastError   String?
 
-  /// Serves the relay's query: both IS NULL conditions, then `createdAt` order.
-  /// A partial index (WHERE both are null) would be smaller, but Prisma cannot
-  /// describe one and would report it as drift; a plain index stays in sync.
-  @@index([publishedAt, failedAt, createdAt])
+  /// The newest rows on the System page.
+  @@index([createdAt, id])
+  /// Two partial indexes exist in raw SQL only (migration query_indexes),
+  /// because Prisma 6 cannot describe a partial index:
+  /// - "OutboxEvent_waiting_createdAt_idx" ("createdAt") WHERE "publishedAt"
+  ///   IS NULL AND "failedAt" IS NULL: the relay's oldest waiting rows, in
+  ///   order, however many published rows the table holds.
+  /// - "OutboxEvent_dead_letter_idx" ("failedAt") WHERE "failedAt" IS NOT
+  ///   NULL: the dead-letter count of the System page.
+  /// `prisma migrate dev` plans a DROP INDEX for both in every new migration:
+  /// create it with `--create-only` and delete those two statements.
 }
 
 model SystemSetting {

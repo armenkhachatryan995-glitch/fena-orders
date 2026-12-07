@@ -79,10 +79,11 @@ describe('outbox relay', () => {
     expect(job?.opts).toMatchObject({ attempts: 5, backoff: { type: 'exponential', delay: 1000 } });
     expect(job?.opts.delay).toBeGreaterThan(590_000);
     expect(job?.opts.delay).toBeLessThanOrEqual(600_000);
-    // Module defaults: finished jobs are trimmed, failed jobs are kept.
+    // Module defaults: finished jobs are trimmed after a day, failed jobs
+    // after a week, so that Redis (noeviction) cannot fill up with them.
     expect(job?.opts).toMatchObject({
       removeOnComplete: { age: 86_400, count: 1_000 },
-      removeOnFail: false,
+      removeOnFail: { age: 604_800, count: 10_000 },
     });
 
     const row = await db.outboxEvent.findFirstOrThrow();

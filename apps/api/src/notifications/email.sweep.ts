@@ -91,7 +91,8 @@ export class EmailSweep implements OnApplicationBootstrap, OnModuleDestroy {
       WHERE "id" IN (
         SELECT "id" FROM "EmailNotification"
         WHERE "type" = ${ORDER_CONFIRMATION_EMAIL}
-          AND "status" <> 'sent'
+          -- Not <> 'sent': an inequality cannot use the (status, lastActivityAt) index.
+          AND "status" IN ('pending', 'failed')
           AND ("claimedUntil" IS NULL OR "claimedUntil" <= now())
           AND "lastActivityAt" <= now() - ${this.env.EMAIL_SWEEP_AFTER_SECONDS}::int * interval '1 second'
           AND "createdAt" > now() - ${this.env.EMAIL_GIVE_UP_AFTER_SECONDS}::int * interval '1 second'
