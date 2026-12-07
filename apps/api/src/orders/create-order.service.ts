@@ -3,7 +3,7 @@ import { StockService } from '../catalog/stock.service';
 import { ENV, type Env } from '../config/config.module';
 import { DomainError } from '../common/domain-error';
 import { replayOrRethrow } from '../common/idempotency';
-import { OutboxService } from '../outbox/outbox.service';
+import { addOutboxEvent } from '../outbox/outbox-events';
 import type { DbClient } from '../prisma/db-client';
 import { PrismaService } from '../prisma/prisma.service';
 import { WRITE_TRANSACTION_OPTIONS } from '../prisma/write-transaction';
@@ -29,7 +29,6 @@ export class CreateOrderService {
     private readonly prisma: PrismaService,
     private readonly drafts: OrderDraftService,
     private readonly stock: StockService,
-    private readonly outbox: OutboxService,
     private readonly orders: OrderQueryService,
     @Inject(ENV) private readonly env: Env,
   ) {}
@@ -164,7 +163,7 @@ export class CreateOrderService {
     }
 
     // 6. Same transaction: the expiry job of a committed order cannot be lost.
-    await this.outbox.add(tx, 'order.created', {
+    await addOutboxEvent(tx, 'order.created', {
       orderId: order.id,
       expiresAt: expiresAt.toISOString(),
     });

@@ -9,7 +9,7 @@ import { PAYMENT_ATTEMPT_SELECT } from '../orders/order-detail-select';
 import { orderNotFound } from '../orders/order-not-found';
 import { OrderQueryService } from '../orders/order-query.service';
 import { type PaymentState, lockPaymentState, markPaidIfPayable } from '../orders/payment-deadline';
-import { OutboxService } from '../outbox/outbox.service';
+import { addOutboxEvent } from '../outbox/outbox-events';
 import type { DbClient } from '../prisma/db-client';
 import { PrismaService } from '../prisma/prisma.service';
 import { WRITE_TRANSACTION_OPTIONS } from '../prisma/write-transaction';
@@ -29,7 +29,6 @@ export interface PaymentResult extends PaymentResultDto {
 export class PaymentsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly outbox: OutboxService,
     private readonly orders: OrderQueryService,
   ) {}
 
@@ -135,7 +134,7 @@ export class PaymentsService {
       data: { orderId, type: ORDER_CONFIRMATION_EMAIL },
       select: { id: true },
     });
-    await this.outbox.add(tx, 'order.paid', { orderId });
+    await addOutboxEvent(tx, 'order.paid', { orderId });
     return attempt;
   }
 

@@ -4,7 +4,7 @@ import { OutboxRelayService } from './outbox-relay.service';
 
 /**
  * The delivering half of the outbox, for the worker process. The writing half
- * (`OutboxModule`) is what the API imports; it has no queue and no Redis.
+ * (`addOutboxEvent`) is what the API uses; it has no queue and no Redis.
  */
 @Module({
   imports: [QueuesModule],

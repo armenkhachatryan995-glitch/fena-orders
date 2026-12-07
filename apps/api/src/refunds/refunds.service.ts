@@ -6,7 +6,7 @@ import { NOT_SENT_ORDER_REFUNDED, ORDER_CONFIRMATION_EMAIL } from '../notificati
 import { orderNotFound } from '../orders/order-not-found';
 import { OrderQueryService } from '../orders/order-query.service';
 import { lockPaymentState } from '../orders/payment-deadline';
-import { OutboxService } from '../outbox/outbox.service';
+import { addOutboxEvent } from '../outbox/outbox-events';
 import { PrismaService } from '../prisma/prisma.service';
 import { WRITE_TRANSACTION_OPTIONS } from '../prisma/write-transaction';
 import { markRefundPendingIfPaid } from './refund-transitions';
@@ -16,7 +16,6 @@ import { markRefundPendingIfPaid } from './refund-transitions';
 export class RefundsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly outbox: OutboxService,
     private readonly orders: OrderQueryService,
   ) {}
 
@@ -64,7 +63,7 @@ export class RefundsService {
         where: { orderId, type: ORDER_CONFIRMATION_EMAIL, status: { not: 'sent' } },
         data: { status: 'failed', lastError: NOT_SENT_ORDER_REFUNDED },
       });
-      await this.outbox.add(tx, 'refund.requested', { orderId });
+      await addOutboxEvent(tx, 'refund.requested', { orderId });
     }, WRITE_TRANSACTION_OPTIONS);
 
     return this.orders.getDetail(orderId);

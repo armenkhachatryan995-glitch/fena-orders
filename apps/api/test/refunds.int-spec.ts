@@ -10,7 +10,7 @@ import { loadEnv } from '../src/config/env';
 import { ExpiryService } from '../src/expiry/expiry.service';
 import { MAILER } from '../src/notifications/mailer';
 import { OutboxRelayService } from '../src/outbox/outbox-relay.service';
-import { OutboxService } from '../src/outbox/outbox.service';
+import * as outboxEvents from '../src/outbox/outbox-events';
 import { QUEUE } from '../src/queues/queue-names';
 import { RefundProcessingService } from '../src/refunds/refund-processing.service';
 import { RefundProcessor } from '../src/refunds/refund.processor';
@@ -246,7 +246,7 @@ describe('refunds', () => {
 
     it('changes nothing when the event cannot be written', async () => {
       const orderId = await placeAndPay();
-      jest.spyOn(app.get(OutboxService), 'add').mockRejectedValue(new Error('disk full'));
+      jest.spyOn(outboxEvents, 'addOutboxEvent').mockRejectedValue(new Error('disk full'));
 
       expect((await refund(orderId)).status).toBe(500);
 
