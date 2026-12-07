@@ -61,9 +61,11 @@ enum EmailStatus {
 ///
 /// ONE CLOCK for timestamps: `@default(now())` is filled in by Prisma's query
 /// engine with the clock of the host it runs on, and sent with the INSERT. So
-/// every business timestamp uses `@default(dbgenerated("now()"))` instead:
+/// every business timestamp uses `dbgenerated("transaction_timestamp()")`:
 /// Prisma leaves the column out and Postgres sets it to the `now()` of the
-/// transaction. `@updatedAt` is the one exception, see Order.updatedAt.
+/// transaction (the same function; spelled `now()`, Prisma would read it back
+/// as its own default and plan the change again in every migration).
+/// `@updatedAt` is the one exception, see Order.updatedAt.
 model Customer {
   id                   String           @id
   name                 String
@@ -128,7 +130,7 @@ model Order {
   idempotencyKey   String              @unique
   /// Hash of the create request, to detect an idempotency key reused with a different body.
   requestHash      String
-  createdAt        DateTime            @default(dbgenerated("now()")) @db.Timestamptz(3)
+  createdAt        DateTime            @default(dbgenerated("transaction_timestamp()")) @db.Timestamptz(3)
   /// Prisma sets `@updatedAt` from the instance's clock; the raw SQL
   /// transitions set it with now(). Shown only, never used for a decision.
   updatedAt        DateTime            @updatedAt @db.Timestamptz(3)
@@ -168,7 +170,7 @@ model PaymentAttempt {
   outcome        PaymentOutcome
   failureReason  String?
   idempotencyKey String         @unique
-  createdAt      DateTime       @default(dbgenerated("now()")) @db.Timestamptz(3)
+  createdAt      DateTime       @default(dbgenerated("transaction_timestamp()")) @db.Timestamptz(3)
 
   @@index([orderId])
 }
@@ -179,7 +181,7 @@ model Refund {
   order       Order        @relation(fields: [orderId], references: [id])
   amountMinor Int
   status      RefundStatus @default(pending)
-  requestedAt DateTime     @default(dbgenerated("now()")) @db.Timestamptz(3)
+  requestedAt DateTime     @default(dbgenerated("transaction_timestamp()")) @db.Timestamptz(3)
   completedAt DateTime?    @db.Timestamptz(3)
 
   /// For the refund sweep: pending refunds, longest pending first.
@@ -206,10 +208,10 @@ model EmailNotification {
   claimedUntil   DateTime?   @db.Timestamptz(3)
   /// The two columns below are for the email sweep (see EmailSweep), which
   /// compares them with the database's `now()`.
-  createdAt      DateTime    @default(dbgenerated("now()")) @db.Timestamptz(3)
+  createdAt      DateTime    @default(dbgenerated("transaction_timestamp()")) @db.Timestamptz(3)
   /// The last time something was done about this email: it was created, a
   /// send attempt began, or the sweep queued it again.
-  lastActivityAt DateTime    @default(dbgenerated("now()")) @db.Timestamptz(3)
+  lastActivityAt DateTime    @default(dbgenerated("transaction_timestamp()")) @db.Timestamptz(3)
 
   @@unique([orderId, type])
   /// For the email sweep: unsent emails, longest idle first.
@@ -229,7 +231,7 @@ model OutboxEvent {
   id          String    @id @default(uuid())
   type        String
   payload     Json
-  createdAt   DateTime  @default(dbgenerated("now()")) @db.Timestamptz(3)
+  createdAt   DateTime  @default(dbgenerated("transaction_timestamp()")) @db.Timestamptz(3)
   publishedAt DateTime? @db.Timestamptz(3)
   attempts    Int       @default(0)
   failedAt    DateTime? @db.Timestamptz(3)

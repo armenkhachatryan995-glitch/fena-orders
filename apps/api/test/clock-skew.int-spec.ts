@@ -132,7 +132,10 @@ describe('an API instance whose clock disagrees with the database', () => {
     });
     const paidAt = order.paidAt?.getTime();
 
-    expect(order.expiresAt.getTime() - order.createdAt.getTime()).toBe(EXPIRY_SECONDS * 1_000);
+    // Within 1 ms: `expiresAt` passes through a JS Date (truncated to the
+    // millisecond), `createdAt` is rounded to it by the column.
+    const window = order.expiresAt.getTime() - order.createdAt.getTime();
+    expect(Math.abs(window - EXPIRY_SECONDS * 1_000)).toBeLessThanOrEqual(1);
     expect(createdEvent?.createdAt).toEqual(order.createdAt);
     expect(order.paymentAttempts.map((attempt) => attempt.createdAt.getTime())).toEqual([paidAt]);
     expect(order.emails.map((email) => email.createdAt.getTime())).toEqual([paidAt]);
