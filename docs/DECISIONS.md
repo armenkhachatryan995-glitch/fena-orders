@@ -127,8 +127,9 @@ Redis connection.
 **Tests.** Integration tests run against real Postgres and Redis (Testcontainers), because the
 guards are SQL and locks; a mock would prove nothing. Concurrency tests hold the contended row,
 wait until `pg_locks` shows every request blocked, then release them, so the overlap is proven
-and not hoped for. Two browser tests cover the whole stack once. Rejected: many browser tests
-(slow, and the rules are already tested below).
+and not hoped for. A small set of browser tests walks each user-visible flow once through the
+whole stack; they double as recorded demo videos. Rejected: browser tests for every rule (slow,
+and the rules are already tested below).
 
 ## Business assumptions
 

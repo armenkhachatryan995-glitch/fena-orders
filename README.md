@@ -138,7 +138,7 @@ npm run dev
 | `npm test`                      | Node   | API unit tests: pricing and rounding, order rules, outbox routes | 110 passed |
 |                                 |        | Web unit tests: components and pages against a fake `fetch`      | 114 passed |
 | `npm run test:int -w @fena/api` | Docker | API against real Postgres and Redis (Testcontainers), see below  | 364 passed |
-| `npm run e2e`                   | Docker | Two browser tests through the whole stack (Playwright, Chromium) | 2 passed   |
+| `npm run e2e`                   | Docker | Browser tests of every flow through the whole stack (Playwright) | 7 passed   |
 
 Unit and integration counts are from a run on 2026-12-07, the browser count from 2026-12-04.
 Also: `npm run lint`, `npm run typecheck`.
@@ -152,7 +152,11 @@ Also: `npm run lint`, `npm run typecheck`.
   wait until the database reports every request blocked on it, then release them.
 - `npm run e2e` starts a second, empty Compose project on other ports with a 20 second payment
   window, runs the browser tests and removes it. Before the first run:
-  `npx playwright install chromium`.
+  `npx playwright install chromium`. The two resilience tests (worker down, Redis down) stop
+  containers, so they run only in video mode and are skipped here.
+- `npm run e2e:video` runs the same tests slowed down with step captions, including the
+  resilience ones, and writes one video per flow to `videos/` (open `videos/index.html`). About
+  9 minutes.
 - CI (`.github/workflows/ci.yml`) runs lint, typecheck, all tests and the builds.
 
 ## Project layout
