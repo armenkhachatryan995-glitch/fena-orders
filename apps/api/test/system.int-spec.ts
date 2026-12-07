@@ -459,6 +459,22 @@ describe('system demo tools', () => {
         expect((await notification(orderId)).status).toBe('pending');
       });
 
+      it('answers 409 EMAIL_RETRY_NOT_NEEDED for the email of an order refunded before it went out', async () => {
+        const orderId = await placeAndPay(app);
+        expect((await request(app.getHttpServer()).post(`/orders/${orderId}/refund`)).status).toBe(
+          202,
+        );
+
+        const response = await retryEmail(orderId);
+
+        expect(response.status).toBe(409);
+        expect(response.body.error).toMatchObject({
+          code: 'EMAIL_RETRY_NOT_NEEDED',
+          message: expect.stringContaining('refunded'),
+        });
+        expect(await queuedEmailJobs()).toBe(0);
+      });
+
       it('queues a pending email that has no job at all', async () => {
         // Paid, and nothing in Redis: a job that was lost looks like this.
         const orderId = await placeAndPay(app);

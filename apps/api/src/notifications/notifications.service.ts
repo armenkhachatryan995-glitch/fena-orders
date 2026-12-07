@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { withTimeout } from '../common/with-timeout';
+import { TimeoutError, withTimeout } from '../common/with-timeout';
 import { PrismaService } from '../prisma/prisma.service';
 import { EMAIL_FAILURE_MODE_SETTING, ORDER_CONFIRMATION_EMAIL } from './email-types';
 import { MAILER, type Mailer } from './mailer';
@@ -37,9 +37,12 @@ const LAST_ERROR_MAX_LENGTH = 500;
  *   (a duration measured on the database clock): by then that worker has
  *   either marked it sent or lost its claim.
  * - `not_found`: the order has no such notification.
+ * - `order_refunded`: the order is no longer `paid` (a refund was requested
+ *   before the email went out). A confirmation would be false; never sent.
  */
 export type SendResult =
-  { outcome: 'sent' | 'already_sent' | 'not_found' } | { outcome: 'busy'; retryInMs: number };
+  | { outcome: 'sent' | 'already_sent' | 'not_found' | 'order_refunded' }
+  | { outcome: 'busy'; retryInMs: number };
 export type SendOutcome = SendResult['outcome'];
 
 /** One claimed send attempt. */
@@ -112,12 +115,15 @@ export class NotificationsService {
     if (!claim) return this.whyNotClaimed(orderId);
 
     try {
-      // The send that is cut off is not cancelled. If the mail server takes
-      // the message after all, this attempt is recorded as failed and the
-      // retry sends a second copy: the at-least-once window again.
       await withTimeout(this.send(orderId, claim.notificationId), timeoutMs);
     } catch (error) {
-      if (await this.recordFailure(claim, error, lastAttempt)) throw error;
+      // A send cut off by the timeout is not cancelled: the mail server may
+      // still take the message. So the claim is kept, and the rest of the
+      // lease (the other half, see SEND_TIMEOUT_MS) covers the abandoned send;
+      // a retry that came at once would send a second copy next to it. A send
+      // that failed outright is over, and gives the claim back at once.
+      const releaseClaim = !(error instanceof TimeoutError);
+      if (await this.recordFailure(claim, error, lastAttempt, releaseClaim)) throw error;
 
       // The claim was lost while this worker was sending.
       const sent = await this.isSent(claim.notificationId);
@@ -154,8 +160,9 @@ export class NotificationsService {
   }
 
   /**
-   * Records a failed attempt and gives the claim back; false when the claim
-   * is no longer this worker's (see "fencing" above) and nothing was written.
+   * Records a failed attempt and, if `releaseClaim`, gives the claim back;
+   * false when the claim is no longer this worker's (see "fencing" above) and
+   * nothing was written.
    *
    * `lastAttempt` comes from the job: after its final attempt nothing will
    * try again by itself, and the notification says so (`failed`). Written
@@ -167,6 +174,7 @@ export class NotificationsService {
     claim: Claim,
     error: unknown,
     lastAttempt: boolean,
+    releaseClaim: boolean,
   ): Promise<boolean> {
     const message = (error instanceof Error ? error.message : String(error)).slice(
       0,
@@ -175,7 +183,7 @@ export class NotificationsService {
     const recorded = await this.prisma.$executeRaw`
       UPDATE "EmailNotification"
       SET "lastError" = ${message},
-          "claimedUntil" = NULL,
+          "claimedUntil" = CASE WHEN ${releaseClaim} THEN NULL ELSE "claimedUntil" END,
           "status" = CASE WHEN ${lastAttempt} THEN 'failed'::"EmailStatus" ELSE "status" END
       WHERE "id" = ${claim.notificationId}
         AND "attempts" = ${claim.attempt}
@@ -218,6 +226,8 @@ export class NotificationsService {
    * orders/payment-deadline.ts), so workers with different clocks agree on
    * when a claim ends. `lastActivityAt` tells the email sweep that this email
    * is being worked on: it only takes emails nobody has touched for a while.
+   * Only while the order is `paid`: once a refund was requested, "your order
+   * is confirmed" would be false (RefundsService marks the email as not sent).
    */
   private async claim(orderId: string): Promise<Claim | null> {
     const rows = await this.prisma.$queryRaw<Claim[]>`
@@ -228,19 +238,25 @@ export class NotificationsService {
       WHERE "orderId" = ${orderId} AND "type" = ${ORDER_CONFIRMATION_EMAIL}
         AND "status" <> 'sent'
         AND ("claimedUntil" IS NULL OR "claimedUntil" <= now())
+        AND EXISTS (SELECT 1 FROM "Order" o
+                    WHERE o."id" = "EmailNotification"."orderId" AND o."paymentStatus" = 'paid')
       RETURNING "id" AS "notificationId", "attempts" AS "attempt"`;
     return rows[0] ?? null;
   }
 
   private async whyNotClaimed(orderId: string): Promise<SendResult> {
-    const rows = await this.prisma.$queryRaw<{ status: string; claimedForMs: number | null }[]>`
-      SELECT "status"::text AS "status",
-             ceil(extract(epoch FROM "claimedUntil" - now()) * 1000)::float8 AS "claimedForMs"
-      FROM "EmailNotification"
-      WHERE "orderId" = ${orderId} AND "type" = ${ORDER_CONFIRMATION_EMAIL}`;
+    const rows = await this.prisma.$queryRaw<
+      { status: string; orderPaid: boolean; claimedForMs: number | null }[]
+    >`
+      SELECT n."status"::text AS "status",
+             o."paymentStatus" = 'paid' AS "orderPaid",
+             ceil(extract(epoch FROM n."claimedUntil" - now()) * 1000)::float8 AS "claimedForMs"
+      FROM "EmailNotification" n JOIN "Order" o ON o."id" = n."orderId"
+      WHERE n."orderId" = ${orderId} AND n."type" = ${ORDER_CONFIRMATION_EMAIL}`;
     const row = rows[0];
     if (!row) return { outcome: 'not_found' };
     if (row.status === 'sent') return { outcome: 'already_sent' };
+    if (!row.orderPaid) return { outcome: 'order_refunded' };
     // The claim may have ended between the two statements: then look again at once.
     return { outcome: 'busy', retryInMs: Math.max(0, row.claimedForMs ?? 0) };
   }

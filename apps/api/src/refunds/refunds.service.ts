@@ -2,6 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import { DomainError } from '../common/domain-error';
 import type { OrderDto } from '../orders/dto/order-response';
+import { NOT_SENT_ORDER_REFUNDED, ORDER_CONFIRMATION_EMAIL } from '../notifications/email-types';
 import { OrderQueryService } from '../orders/order-query.service';
 import { lockPaymentState } from '../orders/payment-deadline';
 import { OutboxService } from '../outbox/outbox.service';
@@ -48,6 +49,13 @@ export class RefundsService {
       await tx.refund.create({
         data: { orderId, amountMinor: order.totalMinor },
         select: { id: true },
+      });
+      // A confirmation that has not gone out yet never will: "your order is
+      // confirmed" would now be false. The email claim refuses it as well
+      // (see NotificationsService.claim); this makes the state say so.
+      await tx.emailNotification.updateMany({
+        where: { orderId, type: ORDER_CONFIRMATION_EMAIL, status: { not: 'sent' } },
+        data: { status: 'failed', lastError: NOT_SENT_ORDER_REFUNDED },
       });
       await this.outbox.add(tx, 'refund.requested', { orderId });
     }, WRITE_TRANSACTION_OPTIONS);

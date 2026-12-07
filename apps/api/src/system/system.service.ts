@@ -90,6 +90,13 @@ export class SystemService {
         HttpStatus.NOT_FOUND,
       );
     }
+    if (outcome === 'order_refunded') {
+      throw new DomainError(
+        'EMAIL_RETRY_NOT_NEEDED',
+        'The order was refunded before its confirmation went out; it will not be sent',
+        HttpStatus.CONFLICT,
+      );
+    }
     if (outcome === 'already_queued') {
       // 409 and not 202: nothing was queued by this request, and the caller
       // should be able to tell. Repeating the request later is safe.

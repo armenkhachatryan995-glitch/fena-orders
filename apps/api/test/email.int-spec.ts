@@ -401,14 +401,95 @@ describe('order confirmation email', () => {
         notifications.sendOrderConfirmation(orderId, { timeoutMs: 100 }),
       ).rejects.toThrow('Timed out after 100 ms');
 
-      // A failed attempt like any other: recorded, claim given back.
-      expect(await notification(orderId)).toMatchObject({
+      // Recorded as a failed attempt, but the claim is kept: the abandoned
+      // send is not cancelled, and the rest of the lease covers it.
+      const after = await notification(orderId);
+      expect(after).toMatchObject({
         status: 'pending',
         attempts: 1,
         lastError: 'Timed out after 100 ms',
-        claimedUntil: null,
       });
+      expect(after.claimedUntil).not.toBeNull();
     }, 5_000);
+
+    it('keeps the claim after a send that was cut off, so a retry cannot send a second copy next to it', async () => {
+      const orderId = await placeAndPay();
+      // The mail server answers after the time limit: the abandoned send still delivers.
+      mailer.beforeSend = () => new Promise<void>((resolve) => setTimeout(resolve, 300));
+
+      await expect(
+        notifications.sendOrderConfirmation(orderId, { timeoutMs: 100 }),
+      ).rejects.toThrow('Timed out after 100 ms');
+      // What the job's retry does two seconds later: it must wait for the lease.
+      await expect(notifications.sendOrderConfirmation(orderId)).resolves.toMatchObject({
+        outcome: 'busy',
+      });
+
+      await waitFor(
+        async () => (mailer.sent.length === 1 ? true : undefined),
+        2_000,
+        'the abandoned send to be delivered',
+      );
+      expect(mailer.calls).toBe(1);
+    }, 5_000);
+
+    it('still gives the claim back after a send that failed outright', async () => {
+      const orderId = await placeAndPay();
+      mailer.failTimes(1, 'SMTP said 550');
+
+      await expect(
+        notifications.sendOrderConfirmation(orderId, { timeoutMs: 100 }),
+      ).rejects.toThrow('SMTP said 550');
+
+      expect((await notification(orderId)).claimedUntil).toBeNull();
+    });
+
+    describe('of an order refunded before the email went out', () => {
+      const refund = async (orderId: string) => {
+        const response = await request(app.getHttpServer()).post(`/orders/${orderId}/refund`);
+        expect(response.status).toBe(202);
+      };
+
+      it('is not sent, and the notification says why', async () => {
+        const orderId = await placeAndPay();
+        await refund(orderId);
+
+        await expect(notifications.sendOrderConfirmation(orderId)).resolves.toEqual({
+          outcome: 'order_refunded',
+        });
+
+        expect(mailer.calls).toBe(0);
+        expect(await notification(orderId)).toMatchObject({
+          status: 'failed',
+          lastError: 'Not sent: the order was refunded first',
+        });
+      });
+
+      it('is not sent when the refund has completed either', async () => {
+        const orderId = await placeAndPay();
+        await refund(orderId);
+        await db.order.update({ where: { id: orderId }, data: { paymentStatus: 'refunded' } });
+
+        await expect(notifications.sendOrderConfirmation(orderId)).resolves.toEqual({
+          outcome: 'order_refunded',
+        });
+        expect(mailer.calls).toBe(0);
+      });
+
+      it('is not sent by a job that was already retrying when the refund came', async () => {
+        const orderId = await placeAndPay();
+        mailer.failTimes(1);
+        await expect(notifications.sendOrderConfirmation(orderId)).rejects.toThrow();
+        await refund(orderId);
+        mailer.recover();
+
+        await expect(notifications.sendOrderConfirmation(orderId)).resolves.toEqual({
+          outcome: 'order_refunded',
+        });
+        expect(mailer.calls).toBe(1);
+        expect(mailer.sent).toHaveLength(0);
+      });
+    });
 
     it('reports an order that has no notification', async () => {
       await expect(
@@ -647,6 +728,18 @@ describe('order confirmation email', () => {
         await expect(retry.retryFailed('not-a-uuid')).resolves.toBe('not_found');
 
         expect(mailer.calls).toBe(1);
+      });
+
+      it('refuses the email of an order that was refunded before it went out', async () => {
+        const orderId = await failEmail();
+        const refunded = await request(app.getHttpServer()).post(`/orders/${orderId}/refund`);
+        expect(refunded.status).toBe(202);
+        mailer.recover();
+
+        await expect(retry.retryFailed(orderId)).resolves.toBe('order_refunded');
+
+        expect(mailer.sent).toHaveLength(0);
+        expect((await notification(orderId)).status).toBe('failed');
       });
 
       it.each(['failed', 'gone'] as const)(
@@ -927,6 +1020,16 @@ describe('order confirmation email', () => {
       // Taking it noted the moment, so the next sweep does not pick it again.
       expect(after.lastActivityAt.getTime()).toBeGreaterThanOrEqual(before.getTime());
       await expect(sweep.sweep()).resolves.toEqual({ taken: 0, queued: 0 });
+    });
+
+    it('leaves the email of an order that was refunded before it went out', async () => {
+      const orderId = await placeOrphan();
+      const refunded = await request(app.getHttpServer()).post(`/orders/${orderId}/refund`);
+      expect(refunded.status).toBe(202);
+      await age(orderId, SWEEP_AFTER_SECONDS * 2);
+
+      await expect(sweep.sweep()).resolves.toEqual({ taken: 0, queued: 0 });
+      expect(mailer.calls).toBe(0);
     });
 
     it('leaves an email that is still claimed by a sending worker', async () => {

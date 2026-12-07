@@ -1,6 +1,6 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { Inject, Injectable } from '@nestjs/common';
-import type { Queue } from 'bullmq';
+import type { Job, Queue } from 'bullmq';
 import { withTimeout } from '../common/with-timeout';
 import { ENV, type Env } from '../config/config.module';
 import { routeOutboxEvent } from '../outbox/outbox-routes';
@@ -16,8 +16,10 @@ const REDIS_TIMEOUT_MS = 3_000;
  * - `already_queued`: nothing was done, because a job for it is waiting or
  *   running right now.
  * - `not_found`: the order has no confirmation email that is still to be sent.
+ * - `order_refunded`: the email was not sent and never will be, because the
+ *   order was refunded first (see NotificationsService.claim).
  */
-export type EmailRetryOutcome = 'queued' | 'already_queued' | 'not_found';
+export type EmailRetryOutcome = 'queued' | 'already_queued' | 'not_found' | 'order_refunded';
 
 /**
  * Puts a confirmation email whose job has given up or is lost back in the
@@ -66,6 +68,8 @@ export class EmailRetryService {
   async retryFailed(orderId: string): Promise<EmailRetryOutcome> {
     const unsent = { orderId, type: ORDER_CONFIRMATION_EMAIL, status: { not: 'sent' } } as const;
     if ((await this.prisma.emailNotification.count({ where: unsent })) === 0) return 'not_found';
+    const paid = await this.prisma.order.count({ where: { id: orderId, paymentStatus: 'paid' } });
+    if (paid === 0) return 'order_refunded';
 
     if (!(await withTimeout(this.requeue(orderId), REDIS_TIMEOUT_MS))) return 'already_queued';
 
@@ -103,7 +107,7 @@ export class EmailRetryService {
     }
     if (!job || state === 'completed' || state === 'unknown') {
       // A finished job still holds the id; it has to go before a new add counts.
-      await job?.remove();
+      if (job && !(await this.removeFinished(route.options.jobId, job))) return false;
       await this.emailQueue.add(route.name, route.data, route.options);
       return true;
     }
@@ -113,5 +117,23 @@ export class EmailRetryService {
     // nothing and still showing "pending" then would strand the email, so
     // the caller is told to try again.
     return false;
+  }
+
+  /**
+   * Removes a finished job; false when another caller (the sweep, a manual
+   * retry) got there first and its new job is already running: BullMQ then
+   * refuses to remove the job, which is locked by its worker. That is what
+   * was asked for, so no error. Anything else still is one.
+   */
+  private async removeFinished(jobId: string, job: Job): Promise<boolean> {
+    try {
+      await job.remove();
+      return true;
+    } catch (error) {
+      const current = await this.emailQueue.getJob(jobId);
+      const state = current ? await current.getState() : 'missing';
+      if (['completed', 'failed', 'unknown', 'missing'].includes(state)) throw error;
+      return false;
+    }
   }
 }

@@ -95,6 +95,9 @@ export class EmailSweep implements OnApplicationBootstrap, OnModuleDestroy {
           AND ("claimedUntil" IS NULL OR "claimedUntil" <= now())
           AND "lastActivityAt" <= now() - ${this.env.EMAIL_SWEEP_AFTER_SECONDS}::int * interval '1 second'
           AND "createdAt" > now() - ${this.env.EMAIL_GIVE_UP_AFTER_SECONDS}::int * interval '1 second'
+          -- A refunded order gets no confirmation (see NotificationsService.claim).
+          AND EXISTS (SELECT 1 FROM "Order" o
+                      WHERE o."id" = "EmailNotification"."orderId" AND o."paymentStatus" = 'paid')
         ORDER BY "lastActivityAt", "id"
         LIMIT ${batchSize}
         FOR UPDATE)
