@@ -1,4 +1,15 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
+import {
+  addToBasket,
+  amount,
+  confirmationEmail,
+  goToCheckout,
+  MAILPIT_URL,
+  placeOrder,
+  showInMailpit,
+  signIn,
+} from './support/app';
+import { caption, linger, spotlight } from './support/caption';
 
 /**
  * The order lifecycle through the real system: browser, nginx, API, Postgres,
@@ -7,166 +18,131 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
  * Elements are found the way a person or a screen reader finds them (role and
  * accessible name), so these tests also fail when a button loses its label.
  * Nothing sleeps: every wait is a wait for something to appear on the page or
- * in the inbox.
+ * in the inbox. (The pauses of video mode, in support/caption.ts, are the
+ * only exception and do nothing in a normal run.)
  *
  * Amounts are never typed in here. The total the checkout shows is read from
  * the page and must be the total on the order and in the email.
  */
 
-const API_URL = (process.env.E2E_API_URL ?? 'http://localhost:3000').replace(/\/+$/, '');
-const MAILPIT_URL = (process.env.E2E_MAILPIT_URL ?? 'http://localhost:8025').replace(/\/+$/, '');
+test(
+  'an order is placed with a coupon, paid on the second try, confirmed by email and refunded',
+  {
+    annotation: {
+      type: 'video',
+      description:
+        'The whole happy path with its detours: Alice orders a furniture item and an ' +
+        'uncategorised one with the SOFA20 coupon (20% off furniture only), sees the ' +
+        'server-calculated breakdown, places the order, a simulated payment fails and the order ' +
+        'stays payable, the second payment succeeds, the confirmation email arrives in Mailpit ' +
+        'with the same total, and a two-click refund cancels the order.',
+    },
+  },
+  async ({ page, request }) => {
+    await signIn(page, 'alice@example.test');
+    await caption(page, 'Step 1: Alice (UK, pounds) sees prices in GBP excl. VAT');
 
-/** The longest payment window the expiry test is willing to sit through. */
-const LONGEST_EXPIRY_WAIT_SECONDS = 60;
+    // One furniture product and one without a category: SOFA20 (20% off
+    // furniture) must discount the first and leave the second alone.
+    await caption(page, 'Step 2: add a furniture item and an item with no category to the basket');
+    await addToBasket(page, 'Oak Dining Table');
+    await addToBasket(page, 'Desk Lamp');
+    await goToCheckout(page);
 
-async function signIn(page: Page, email: string): Promise<void> {
-  await page.goto('/');
-  await page.getByLabel('Email').fill(email);
-  await page.getByRole('button', { name: 'Continue' }).click();
-  await expect(page.getByRole('heading', { name: 'Shop', level: 1 })).toBeVisible();
-}
+    const coupon = page.getByRole('radio', { name: /SOFA20/ });
+    // SOFA20 can be used once and a refund does not give it back, so this test
+    // needs a freshly seeded database. `npm run e2e` provides one.
+    await expect(
+      coupon,
+      'SOFA20 is not usable: run against a freshly seeded database (npm run e2e)',
+    ).toBeEnabled();
+    await caption(page, 'Step 3: choose SOFA20 (20% off furniture): only the table is discounted');
+    await (await spotlight(coupon)).check();
 
-/** The value next to a label in a price breakdown, for example "Total" → "£364.44". */
-function amount(section: Locator, label: string | RegExp): Locator {
-  return section
-    .getByRole('term')
-    .filter({ hasText: label })
-    .locator('xpath=following-sibling::dd');
-}
+    const summary = page.getByRole('region', { name: 'Summary' });
+    await expect(amount(summary, /Discount.*SOFA20/)).toHaveText(/^-£\d/);
+    await expect(page.getByRole('button', { name: 'Place order' })).toBeEnabled();
+    const quotedTotal = await amount(summary, /^Total$/).innerText();
+    expect(quotedTotal).toMatch(/^£\d+\.\d{2}$/);
+    await spotlight(summary);
+    await caption(
+      page,
+      `The server prices the basket: subtotal, discount, UK VAT 20%, total ${quotedTotal}`,
+    );
 
-/** Places the basket as an order and returns the order id from the address bar. */
-async function placeOrder(page: Page): Promise<string> {
-  // The button is disabled until the server has priced exactly this basket.
-  await page.getByRole('button', { name: 'Place order' }).click();
-  await expect(page).toHaveURL(/\/orders\/[0-9a-f-]{36}$/);
-  return new URL(page.url()).pathname.split('/').pop() as string;
-}
+    await caption(page, 'Step 4: place the order: the items are held while it waits for payment');
+    const orderId = await placeOrder(page);
+    const status = page.getByRole('region', { name: 'Status' });
+    const price = page.getByRole('region', { name: 'Price' });
+    const payAndSucceed = page.getByRole('button', { name: 'Pay (simulate success)' });
+    const payAndFail = page.getByRole('button', { name: 'Pay (simulate failure)' });
 
-interface MailpitSummary {
-  ID: string;
-  Subject: string;
-  To: { Address: string }[];
-}
+    // The order holds the price that was quoted.
+    await expect(amount(price, /^Total$/)).toHaveText(quotedTotal);
+    await expect(amount(price, /Discount.*SOFA20/)).toHaveText(/^-£\d/);
+    await expect(status).toContainText('Awaiting payment');
+    await caption(page, 'The order keeps the quoted price and shows the time left to pay');
 
-test('an order is placed with a coupon, paid on the second try, confirmed by email and refunded', async ({
-  page,
-  request,
-}) => {
-  await signIn(page, 'alice@example.test');
+    // A failed payment is reported, and the order can still be paid.
+    await caption(page, 'Step 5: pay with simulated failure: the order stays payable');
+    await (await spotlight(payAndFail)).click();
+    await expect(page.getByRole('alert')).toContainText('Payment failed');
+    await expect(status).toContainText('Awaiting payment');
+    await expect(payAndSucceed).toBeEnabled();
+    await caption(page, 'The failed attempt is recorded; the order is still Awaiting payment');
 
-  // One furniture product and one without a category: SOFA20 (20% off
-  // furniture) must discount the first and leave the second alone.
-  await page.getByRole('button', { name: 'Add Oak Dining Table to basket' }).click();
-  await page.getByRole('button', { name: 'Add Desk Lamp to basket' }).click();
-  await page.getByRole('link', { name: 'Go to checkout' }).click();
-  await expect(page.getByRole('heading', { name: 'Checkout', level: 1 })).toBeVisible();
+    await caption(page, 'Step 6: pay again, this time with success');
+    await (await spotlight(payAndSucceed)).click();
+    await expect(page.getByRole('status')).toContainText('Paid');
+    await expect(status).toContainText('Confirmed');
+    await expect(payAndSucceed).toHaveCount(0);
+    await caption(page, 'Paid and Confirmed. The worker now sends the confirmation email');
 
-  const coupon = page.getByRole('radio', { name: /SOFA20/ });
-  // SOFA20 can be used once and a refund does not give it back, so this test
-  // needs a freshly seeded database. `npm run e2e` provides one.
-  await expect(
-    coupon,
-    'SOFA20 is not usable: run against a freshly seeded database (npm run e2e)',
-  ).toBeEnabled();
-  await coupon.check();
+    // The confirmation email: exactly one, to Alice, with the same total.
+    // It is sent by the worker after the payment, so poll the inbox for it.
+    const message = await confirmationEmail(request, orderId);
+    expect(message.To.map((to) => to.Address)).toEqual(['alice@example.test']);
+    expect(message.Subject).toContain(orderId.slice(0, 8).toUpperCase());
+    const body = await request.get(`${MAILPIT_URL}/api/v1/message/${message.ID}`);
+    expect(((await body.json()) as { Text: string }).Text).toContain(`Total: ${quotedTotal}`);
+    // The page learns about the email by polling the order.
+    await expect(page.getByRole('region', { name: 'Confirmation email' })).toContainText('Sent');
+    await spotlight(page.getByRole('region', { name: 'Confirmation email' }));
+    await caption(page, 'Step 7: the order page shows the email as Sent');
 
-  const summary = page.getByRole('region', { name: 'Summary' });
-  await expect(amount(summary, /Discount.*SOFA20/)).toHaveText(/^-£\d/);
-  await expect(page.getByRole('button', { name: 'Place order' })).toBeEnabled();
-  const quotedTotal = await amount(summary, /^Total$/).innerText();
-  expect(quotedTotal).toMatch(/^£\d+\.\d{2}$/);
+    const orderUrl = page.url();
+    await showInMailpit(page, message);
+    await caption(page, `Step 8: the email in Mailpit: one message to Alice, total ${quotedTotal}`);
+    await linger(page, 1500);
+    await page.goto(orderUrl);
+    await expect(status).toContainText('Confirmed');
 
-  const orderId = await placeOrder(page);
-  const status = page.getByRole('region', { name: 'Status' });
-  const price = page.getByRole('region', { name: 'Price' });
-  const payAndSucceed = page.getByRole('button', { name: 'Pay (simulate success)' });
-  const payAndFail = page.getByRole('button', { name: 'Pay (simulate failure)' });
+    // A refund needs a second, explicit click.
+    await caption(page, 'Step 9: request a refund: it needs a second, explicit click');
+    await (await spotlight(page.getByRole('button', { name: 'Request refund' }))).click();
+    const yes = page
+      .getByRole('group', { name: 'Confirm refund' })
+      .getByRole('button', { name: 'Yes, refund' });
+    await caption(page, 'Confirm: refund the full amount and cancel the order');
+    await (await spotlight(yes)).click();
+    await caption(page, 'The simulated provider takes about 3 seconds; the page follows by itself');
+    // The simulated provider takes a few seconds; the page follows by itself.
+    await expect(status).toContainText('Refunded', { timeout: 30_000 });
+    await expect(status).toContainText('Cancelled');
+    await expect(amount(price, /^Total$/)).toHaveText(quotedTotal);
+    await expect(page.getByRole('region', { name: 'Refund' })).toContainText(quotedTotal);
+    await expect(page.getByText('There are no actions for this order.')).toBeVisible();
+    await caption(page, 'Refunded and Cancelled; no actions are left for this order');
 
-  // The order holds the price that was quoted.
-  await expect(amount(price, /^Total$/)).toHaveText(quotedTotal);
-  await expect(amount(price, /Discount.*SOFA20/)).toHaveText(/^-£\d/);
-  await expect(status).toContainText('Awaiting payment');
-
-  // A failed payment is reported, and the order can still be paid.
-  await payAndFail.click();
-  await expect(page.getByRole('alert')).toContainText('Payment failed');
-  await expect(status).toContainText('Awaiting payment');
-  await expect(payAndSucceed).toBeEnabled();
-
-  await payAndSucceed.click();
-  await expect(page.getByRole('status')).toContainText('Paid');
-  await expect(status).toContainText('Confirmed');
-  await expect(payAndSucceed).toHaveCount(0);
-
-  // The confirmation email: exactly one, to Alice, with the same total.
-  // It is sent by the worker after the payment, so poll the inbox for it.
-  const search = `${MAILPIT_URL}/api/v1/search?query=${encodeURIComponent(`"${orderId}"`)}`;
-  let messages: MailpitSummary[] = [];
-  await expect
-    .poll(
-      async () => {
-        const response = await request.get(search);
-        messages = ((await response.json()) as { messages: MailpitSummary[] }).messages;
-        return messages.length;
-      },
-      { message: 'confirmation email in Mailpit', timeout: 20_000 },
-    )
-    .toBe(1);
-  const [message] = messages as [MailpitSummary];
-  expect(message.To.map((to) => to.Address)).toEqual(['alice@example.test']);
-  expect(message.Subject).toContain(orderId.slice(0, 8).toUpperCase());
-  const body = await request.get(`${MAILPIT_URL}/api/v1/message/${message.ID}`);
-  expect(((await body.json()) as { Text: string }).Text).toContain(`Total: ${quotedTotal}`);
-  // The page learns about the email by polling the order.
-  await expect(page.getByRole('region', { name: 'Confirmation email' })).toContainText('Sent');
-
-  // A refund needs a second, explicit click.
-  await page.getByRole('button', { name: 'Request refund' }).click();
-  await page
-    .getByRole('group', { name: 'Confirm refund' })
-    .getByRole('button', { name: 'Yes, refund' })
-    .click();
-  // The simulated provider takes a few seconds; the page follows by itself.
-  await expect(status).toContainText('Refunded', { timeout: 30_000 });
-  await expect(status).toContainText('Cancelled');
-  await expect(amount(price, /^Total$/)).toHaveText(quotedTotal);
-  await expect(page.getByRole('region', { name: 'Refund' })).toContainText(quotedTotal);
-  await expect(page.getByText('There are no actions for this order.')).toBeVisible();
-});
-
-test('an order that is not paid in time expires by itself', async ({ page, request }) => {
-  // A different customer and product than the test above, so neither test
-  // depends on what the other left behind.
-  await signIn(page, 'brian@example.test');
-  await page.getByRole('button', { name: 'Add USB-C Cable 2m to basket' }).click();
-  await page.getByRole('link', { name: 'Go to checkout' }).click();
-  await expect(page.getByRole('button', { name: 'Place order' })).toBeEnabled();
-  const orderId = await placeOrder(page);
-
-  // How long orders are held is a setting of the server (ORDER_EXPIRY_SECONDS),
-  // and the server says how long this one has left. With the default of ten
-  // minutes there is nothing sensible to wait for: say so instead of failing.
-  const order = (await (await request.get(`${API_URL}/orders/${orderId}`)).json()) as {
-    secondsUntilExpiry: number;
-  };
-  test.skip(
-    order.secondsUntilExpiry > LONGEST_EXPIRY_WAIT_SECONDS,
-    `This stack holds orders for ${order.secondsUntilExpiry}s. The expiry test needs ` +
-      `ORDER_EXPIRY_SECONDS of ${LONGEST_EXPIRY_WAIT_SECONDS} or less: use \`npm run e2e\`.`,
-  );
-  test.setTimeout((order.secondsUntilExpiry + 60) * 1000);
-
-  const status = page.getByRole('region', { name: 'Status' });
-  await expect(status).toContainText('Awaiting payment');
-  await expect(page.getByRole('timer')).toBeVisible();
-  await expect(page.getByRole('button', { name: /^Pay/ })).toHaveCount(2);
-
-  // No click from here on: the worker expires the order and the page notices.
-  await expect(page.getByRole('status')).toContainText('not paid in time', {
-    timeout: (order.secondsUntilExpiry + 30) * 1000,
-  });
-  await expect(status).toContainText('Cancelled');
-  await expect(status).toContainText('Expired');
-  await expect(page.getByRole('button', { name: /^Pay/ })).toHaveCount(0);
-  await expect(page.getByText('There are no actions for this order.')).toBeVisible();
-});
+    await caption(page, 'Step 10: My orders lists the order as Cancelled / Refunded');
+    await page
+      .getByRole('navigation', { name: 'Main' })
+      .getByRole('link', { name: 'My orders' })
+      .click();
+    const row = page.getByRole('row').filter({ hasText: orderId.slice(0, 8) });
+    await expect(row).toContainText('Refunded');
+    await expect(row).toContainText(quotedTotal);
+    await spotlight(row);
+    await linger(page, 2000);
+  },
+);

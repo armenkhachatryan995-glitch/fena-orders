@@ -19,13 +19,26 @@
 // Options (environment): E2E_KEEP_STACK=1 leaves the stack up afterwards for
 // inspection (web on http://localhost:5174). Arguments are passed on to
 // Playwright: `npm run e2e -- --headed`.
+//
+// `--video` (`npm run e2e:video`) records the demo videos instead: every test
+// is recorded, slowed down and captioned, and the videos are collected into
+// `videos/` (NN-flow-name.webm, an .mp4 copy when ffmpeg is installed, and
+// videos/index.html to watch them all). In this mode the stack also:
+//   - lets the resilience specs stop and start its worker and Redis
+//     (E2E_COMPOSE_PROJECT; without it those specs skip themselves);
+//   - retries emails with a 1 s backoff instead of 2 s, so the email outage
+//     video shows all five attempts in about 15 seconds instead of 30.
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { collectVideos, prepareVideoDir } from './e2e-videos.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const webDir = resolve(root, 'apps/web');
+const PROJECT = 'fena-orders-e2e';
+const video = process.argv.includes('--video');
+const playwrightArgs = process.argv.slice(2).filter((arg) => arg !== '--video');
 
 // Host ports next to the defaults (5173, 3000, 8025, ...), so both stacks can run.
 const PORTS = {
@@ -52,6 +65,7 @@ const env = {
   E2E_BASE_URL: `http://localhost:${PORTS.web}`,
   E2E_API_URL: `http://localhost:${PORTS.api}`,
   E2E_MAILPIT_URL: `http://localhost:${PORTS.mailpitUi}`,
+  ...(video ? { E2E_VIDEO: '1', E2E_COMPOSE_PROJECT: PROJECT, EMAIL_BACKOFF_MS: '1000' } : {}),
 };
 
 /** Runs a command, shows its output, returns its exit code. */
@@ -60,10 +74,11 @@ function run(command, args, cwd = root) {
   if (result.error) throw result.error;
   return result.status ?? 1;
 }
-const compose = (...args) => run('docker', ['compose', '-p', 'fena-orders-e2e', ...args]);
+const compose = (...args) => run('docker', ['compose', '-p', PROJECT, ...args]);
 
 // Remove what an interrupted earlier run may have left, volumes included.
 compose('down', '--volumes', '--remove-orphans');
+if (video) prepareVideoDir(root);
 
 let exitCode = 1;
 try {
@@ -73,8 +88,10 @@ try {
     const playwright = createRequire(resolve(webDir, 'package.json')).resolve(
       '@playwright/test/cli',
     );
-    exitCode = run(process.execPath, [playwright, 'test', ...process.argv.slice(2)], webDir);
+    exitCode = run(process.execPath, [playwright, 'test', ...playwrightArgs], webDir);
   }
+  // Collected after a failure too: the video of a failing test shows why.
+  if (video) collectVideos(root);
   // What the services logged is the first thing needed to understand a failure.
   if (exitCode !== 0) compose('logs', '--no-color', '--tail', '200');
 } finally {
