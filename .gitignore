@@ -1,0 +1,20 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# local environment (copy .env.example to .env)
+.env
+.env.*
+!.env.example
+
+# logs and OS files
+*.log
+.DS_Store
+
+# test output
+playwright-report/
+test-results/
+
+# demo videos (npm run e2e:video)
+videos/

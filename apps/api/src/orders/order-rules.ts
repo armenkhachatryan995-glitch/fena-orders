@@ -1,0 +1,34 @@
+import { MAX_FAILED_PAYMENT_ATTEMPTS, type OrderAction, type PaymentStatus } from '@fena/shared';
+
+interface PaymentState {
+  paymentStatus: PaymentStatus;
+  expiresAt: Date;
+  /** Failed payment attempts so far. */
+  failedPaymentAttempts: number;
+}
+
+/**
+ * Whether the order can still be paid. `expiresAt` is the source of truth: a
+ * pending order past it is not payable even if the expiry job has not run yet.
+ * Nor is one that used up its failed attempts (MAX_FAILED_PAYMENT_ATTEMPTS).
+ */
+function isPayable(order: PaymentState, now: Date): boolean {
+  return (
+    order.paymentStatus === 'pending' &&
+    now < order.expiresAt &&
+    order.failedPaymentAttempts < MAX_FAILED_PAYMENT_ATTEMPTS
+  );
+}
+
+/** What the customer may do with the order right now. Clients show only these. */
+export function availableActions(order: PaymentState, now: Date): OrderAction[] {
+  if (isPayable(order, now)) return ['pay'];
+  if (order.paymentStatus === 'paid') return ['refund'];
+  return [];
+}
+
+/** Whole seconds left to pay, rounded up; 0 when the order is not payable. */
+export function secondsUntilExpiry(order: PaymentState, now: Date): number {
+  if (!isPayable(order, now)) return 0;
+  return Math.ceil((order.expiresAt.getTime() - now.getTime()) / 1000);
+}

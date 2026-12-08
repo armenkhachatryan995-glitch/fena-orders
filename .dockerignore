@@ -1,0 +1,18 @@
+# Keeps the build context small and the images free of local state.
+# Dependencies and build output are produced inside the image.
+**/node_modules
+**/dist
+**/coverage
+**/*.tsbuildinfo
+
+# Never bake local settings into an image: configuration comes from compose.
+.env
+.env.*
+
+.git
+.github
+docs
+**/playwright-report
+**/test-results
+**/*.log
+.DS_Store
