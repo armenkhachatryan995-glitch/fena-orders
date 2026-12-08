@@ -1,15 +1,29 @@
+import {
+  type EmailFailureSetting,
+  type EmailRetry,
+  type EmailStatus,
+  type Job,
+  JOB_STATES,
+  type JobState,
+  type OutboxEvent,
+  type OutboxOverview,
+  type QueueOverview,
+  type QueuesOverview,
+  type SystemEmail,
+  type SystemOverview,
+} from '@fena/shared';
 import { ApiProperty } from '@nestjs/swagger';
 import { IsBoolean } from 'class-validator';
 import { QUEUE, type QueueName } from '../../queues/queue-names';
 
 /** Body of `PUT /system/email-failure`, and its answer. */
-export class EmailFailureDto {
+export class EmailFailureDto implements EmailFailureSetting {
   @ApiProperty({ description: 'True: every email send fails on purpose until switched off.' })
   @IsBoolean()
   enabled!: boolean;
 }
 
-export class EmailRetryDto {
+export class EmailRetryDto implements EmailRetry {
   @ApiProperty({ format: 'uuid' })
   orderId!: string;
 
@@ -17,7 +31,7 @@ export class EmailRetryDto {
   status!: 'pending';
 }
 
-export class OutboxEventDto {
+export class OutboxEventDto implements OutboxEvent {
   @ApiProperty({ format: 'uuid' })
   id!: string;
 
@@ -47,7 +61,7 @@ export class OutboxEventDto {
   lastError!: string | null;
 }
 
-export class OutboxOverviewDto {
+export class OutboxOverviewDto implements OutboxOverview {
   @ApiProperty({ description: 'Rows waiting for the relay (all of them, not only those listed).' })
   unpublished!: number;
 
@@ -57,9 +71,6 @@ export class OutboxOverviewDto {
   @ApiProperty({ type: [OutboxEventDto], description: 'The 50 newest rows, newest first.' })
   events!: OutboxEventDto[];
 }
-
-export const JOB_STATES = ['waiting', 'delayed', 'active', 'completed', 'failed'] as const;
-export type JobState = (typeof JOB_STATES)[number];
 
 export class JobCountsDto implements Record<JobState, number> {
   @ApiProperty()
@@ -78,7 +89,7 @@ export class JobCountsDto implements Record<JobState, number> {
   failed!: number;
 }
 
-export class JobDto {
+export class JobDto implements Job {
   @ApiProperty({ example: 'email-3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b' })
   id!: string;
 
@@ -110,7 +121,7 @@ export class JobDto {
   finishedAt!: Date | null;
 }
 
-export class QueueDto {
+export class QueueDto implements QueueOverview {
   @ApiProperty({ enum: Object.values(QUEUE) })
   name!: QueueName;
 
@@ -121,7 +132,7 @@ export class QueueDto {
   jobs!: JobDto[];
 }
 
-export class QueuesOverviewDto {
+export class QueuesOverviewDto implements QueuesOverview {
   @ApiProperty({
     enum: ['ok', 'unavailable'],
     description: '`unavailable`: Redis did not answer in time; `queues` is then empty.',
@@ -132,7 +143,7 @@ export class QueuesOverviewDto {
   queues!: QueueDto[];
 }
 
-export class SystemEmailDto {
+export class SystemEmailDto implements SystemEmail {
   @ApiProperty({ format: 'uuid' })
   orderId!: string;
 
@@ -140,7 +151,7 @@ export class SystemEmailDto {
   type!: string;
 
   @ApiProperty({ enum: ['pending', 'sent', 'failed'] })
-  status!: 'pending' | 'sent' | 'failed';
+  status!: EmailStatus;
 
   @ApiProperty({ description: 'Send attempts made so far.' })
   attempts!: number;
@@ -166,7 +177,7 @@ export class SystemEmailDto {
   recipient!: string;
 }
 
-export class SystemOverviewDto {
+export class SystemOverviewDto implements SystemOverview {
   @ApiProperty({ description: 'Whether email sends fail on purpose right now.' })
   emailFailureMode!: boolean;
 

@@ -1,12 +1,15 @@
+import {
+  PAYMENT_REQUEST_OUTCOMES,
+  type PaymentRequest,
+  type PaymentRequestOutcome,
+  type PaymentResult,
+} from '@fena/shared';
 import { ApiProperty } from '@nestjs/swagger';
 import { IsIn } from 'class-validator';
 import { OrderDto, PaymentAttemptDto } from '../../orders/dto/order-response';
 
-const PAYMENT_REQUEST_OUTCOMES = ['succeed', 'fail'] as const;
-export type PaymentRequestOutcome = (typeof PAYMENT_REQUEST_OUTCOMES)[number];
-
 /** Body of `POST /orders/:id/payments`. */
-export class PayDto {
+export class PayDto implements PaymentRequest {
   @ApiProperty({
     enum: PAYMENT_REQUEST_OUTCOMES,
     description: 'The result the simulated payment provider should return.',
@@ -16,7 +19,7 @@ export class PayDto {
 }
 
 /** The recorded attempt together with the order as it is after the attempt. */
-export class PaymentResultDto {
+export class PaymentResultDto implements PaymentResult {
   @ApiProperty({ type: OrderDto })
   order!: OrderDto;
 

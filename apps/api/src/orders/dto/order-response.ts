@@ -3,31 +3,34 @@ import {
   CURRENCIES,
   type Country,
   type Currency,
+  type EmailStatus,
+  type Order,
+  ORDER_ACTIONS,
   ORDER_STATUSES,
+  type OrderAction,
+  type OrderCustomer,
+  type OrderEmail,
+  type OrderRefund,
+  type PaymentAttempt,
   type OrderStatus,
   PAYMENT_STATUSES,
   type PaymentStatus,
 } from '@fena/shared';
 import { ApiProperty } from '@nestjs/swagger';
 import { MAX_PAYMENT_ATTEMPTS_SHOWN, type OrderDetailRow } from '../order-detail-select';
-import {
-  ORDER_ACTIONS,
-  type OrderAction,
-  availableActions,
-  secondsUntilExpiry,
-} from '../order-rules';
+import { availableActions, secondsUntilExpiry } from '../order-rules';
 import { QuoteCouponDto, QuoteLineDto } from './quote.dto';
 
 /**
  * Only the name. The email identifies the customer everywhere else, so an
  * order, which anyone holding its id can read, must not reveal it.
  */
-export class OrderCustomerDto {
+export class OrderCustomerDto implements OrderCustomer {
   @ApiProperty({ example: 'Alice Carter' })
   name!: string;
 }
 
-export class PaymentAttemptDto {
+export class PaymentAttemptDto implements PaymentAttempt {
   @ApiProperty({ format: 'uuid' })
   id!: string;
 
@@ -41,7 +44,7 @@ export class PaymentAttemptDto {
   createdAt!: Date;
 }
 
-export class OrderRefundDto {
+export class OrderRefundDto implements OrderRefund {
   @ApiProperty({ enum: ['pending', 'completed'] })
   status!: 'pending' | 'completed';
 
@@ -56,12 +59,12 @@ export class OrderRefundDto {
 }
 
 /** The raw send error is not part of it: a mail server error can name internal hosts. */
-export class OrderEmailDto {
+export class OrderEmailDto implements OrderEmail {
   @ApiProperty({ example: 'order_confirmation' })
   type!: string;
 
   @ApiProperty({ enum: ['pending', 'sent', 'failed'] })
-  status!: 'pending' | 'sent' | 'failed';
+  status!: EmailStatus;
 
   @ApiProperty({ example: 1, description: 'Send attempts made so far.' })
   attempts!: number;
@@ -74,7 +77,7 @@ export class OrderEmailDto {
  * A full order. Returned by order creation and by `GET /orders/:id`.
  * All amounts are integer minor units of `currency`, copied at creation.
  */
-export class OrderDto {
+export class OrderDto implements Order {
   @ApiProperty({ format: 'uuid' })
   id!: string;
 

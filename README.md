@@ -170,7 +170,7 @@ apps/api/prisma                    schema, migrations, seed
 apps/api/test                      integration tests
 apps/web/src                       React app (Vite, TanStack Query)
 apps/web/e2e                       browser tests
-packages/shared                    types and constants used by both (statuses, error codes, VAT)
+packages/shared                    the API contract (request/response types, statuses, error codes) and constants used by both
 scripts/dev.mjs, e2e.mjs           `npm run dev`, `npm run e2e`
 docs/                              the four documents above; docs/plans holds design and plan
 ```

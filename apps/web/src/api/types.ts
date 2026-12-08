@@ -1,234 +1,40 @@
 /**
- * The API contract as the browser sees it. These mirror the DTO classes in
- * apps/api (which cannot be imported: they carry NestJS decorators). Enums and
- * error codes come from @fena/shared so both sides share one definition.
- * Dates arrive as ISO strings. All `*Minor` amounts are integer minor units.
+ * The API contract as the browser sees it: the shared definitions from
+ * @fena/shared (which the API's DTOs implement), read through `Json<...>`
+ * because JSON turns every Date into its ISO string.
  */
-import type {
-  Category,
-  Country,
+import type * as Contract from '@fena/shared';
+import type { Json } from '@fena/shared';
+
+export type {
+  BasketItem,
   CouponUnusableReason,
-  Currency,
-  OrderStatus,
-  PaymentStatus,
+  JobState,
+  OrderAction,
+  PaymentRequestOutcome,
   ProductNotOrderableReason,
 } from '@fena/shared';
 
-export type { CouponUnusableReason, ProductNotOrderableReason };
+/** The web app always sends every field: `couponCode: null` for none, and the price check. */
+export type OrderRequest = Required<Contract.OrderRequest>;
+export type PlaceOrderRequest = Required<Contract.PlaceOrderRequest>;
 
-export interface Coupon {
-  code: string;
-  discountPercentage: number;
-  /** null = the coupon discounts every product. */
-  category: Category;
-  usable: boolean;
-  reason: CouponUnusableReason | null;
-}
-
-export interface Customer {
-  name: string;
-  email: string;
-  deliveryCountry: Country;
-  orderCurrency: Currency;
-  vatRateBps: number;
-  coupons: Coupon[];
-}
-
-export interface Product {
-  id: string;
-  name: string;
-  shortDescription: string;
-  category: Category;
-  /** null when the product is not sold in the customer's currency. */
-  priceMinor: number | null;
-  inStock: number;
-  /** Out of stock but still sold (ships later). */
-  backorder: boolean;
-  /** Sold beyond its stock, with or without stock now. When false, `inStock` limits the quantity. */
-  backorderAllowed: boolean;
-  orderable: boolean;
-  reason: ProductNotOrderableReason | null;
-}
-
-export interface ProductList {
-  currency: Currency;
-  products: Product[];
-}
-
-export interface BasketItem {
-  productId: string;
-  quantity: number;
-}
-
-/** Body of both `POST /orders/quote` and `POST /orders`. */
-export interface OrderRequest {
-  email: string;
-  items: BasketItem[];
-  couponCode: string | null;
-}
-
-/** An order request with the total of the quote the customer saw (409 PRICE_CHANGED otherwise). */
-export interface PlaceOrderRequest extends OrderRequest {
-  expectedTotalMinor: number;
-}
-
-export interface AppliedCoupon {
-  code: string;
-  discountPercentage: number;
-  category: Category;
-}
-
-export interface PricedLine {
-  productId: string;
-  productName: string;
-  category: Category;
-  unitPriceMinor: number;
-  quantity: number;
-  subtotalMinor: number;
-  discountMinor: number;
-  netMinor: number;
-  vatMinor: number;
-  totalMinor: number;
-}
-
-/** The amounts shared by a quote and an order. Calculated by the server only. */
-export interface PriceSummary {
-  currency: Currency;
-  vatRateBps: number;
-  coupon: AppliedCoupon | null;
-  subtotalMinor: number;
-  discountMinor: number;
-  vatMinor: number;
-  totalMinor: number;
-}
-
-export interface Quote extends PriceSummary {
-  deliveryCountry: Country;
-  lines: PricedLine[];
-}
-
-export interface PaymentAttempt {
-  id: string;
-  outcome: 'succeeded' | 'failed';
-  failureReason: string | null;
-  createdAt: string;
-}
-
-export interface OrderRefund {
-  status: 'pending' | 'completed';
-  amountMinor: number;
-  requestedAt: string;
-  completedAt: string | null;
-}
-
-export interface OrderEmail {
-  type: string;
-  status: 'pending' | 'sent' | 'failed';
-  attempts: number;
-  sentAt: string | null;
-}
-
-export type OrderAction = 'pay' | 'refund';
-
-export interface Order extends Quote {
-  id: string;
-  createdAt: string;
-  status: OrderStatus;
-  paymentStatus: PaymentStatus;
-  /** Name only: the API never returns the customer's email with an order. */
-  customer: { name: string };
-  expiresAt: string;
-  /** Seconds left to pay on the SERVER clock at the time of the response. */
-  secondsUntilExpiry: number;
-  paidAt: string | null;
-  /** Newest first. */
-  paymentAttempts: PaymentAttempt[];
-  refund: OrderRefund | null;
-  emails: OrderEmail[];
-  /** The only source for which buttons to show. */
-  availableActions: OrderAction[];
-}
-
-export interface OrderSummary {
-  id: string;
-  createdAt: string;
-  totalMinor: number;
-  currency: Currency;
-  status: OrderStatus;
-  paymentStatus: PaymentStatus;
-  /** Still `pending` but past its deadline on the server clock: expiry is about to run. */
-  paymentDeadlinePassed: boolean;
-  /** Units in the order (sum of the quantities). */
-  itemCount: number;
-  /** Lines (distinct products) in the order. */
-  lineCount: number;
-}
-
-export interface OrderList {
-  data: OrderSummary[];
-  meta: { page: number; pageSize: number; total: number };
-}
-
-export type PaymentRequestOutcome = 'succeed' | 'fail';
-
-export interface PaymentResult {
-  order: Order;
-  attempt: PaymentAttempt;
-}
-
-// --- System demo tools (exist only when the API runs with ENABLE_SYSTEM_TOOLS=true) ---
-
-export interface OutboxEvent {
-  id: string;
-  type: string;
-  payload: unknown;
-  createdAt: string;
-  publishedAt: string | null;
-  attempts: number;
-  /** Set on a dead letter: a row the relay gave up on. */
-  failedAt: string | null;
-  lastError: string | null;
-}
-
-export type JobState = 'waiting' | 'delayed' | 'active' | 'completed' | 'failed';
-
-export interface Job {
-  id: string;
-  name: string;
-  state: JobState;
-  data: unknown;
-  attemptsMade: number;
-  maxAttempts: number;
-  failedReason: string | null;
-  createdAt: string;
-  processedAt: string | null;
-  finishedAt: string | null;
-}
-
-export interface QueueOverview {
-  name: string;
-  counts: Record<JobState, number>;
-  jobs: Job[];
-}
-
-export interface SystemEmail {
-  orderId: string;
-  type: string;
-  status: 'pending' | 'sent' | 'failed';
-  attempts: number;
-  lastError: string | null;
-  sentAt: string | null;
-  /** Creation, latest send attempt or latest automatic retry by the email sweep. */
-  lastActivityAt: string;
-  recipient: string;
-}
-
-export interface SystemOverview {
-  emailFailureMode: boolean;
-  /** Where the browser opens the fake inbox; only the deployment knows the port. */
-  mailInboxUrl: string;
-  outbox: { unpublished: number; deadLettered: number; events: OutboxEvent[] };
-  /** `redis: 'unavailable'` means Redis did not answer; `queues` is then empty. */
-  queues: { redis: 'ok' | 'unavailable'; queues: QueueOverview[] };
-  emails: SystemEmail[];
-}
+export type Coupon = Json<Contract.Coupon>;
+export type Customer = Json<Contract.Customer>;
+export type Product = Json<Contract.Product>;
+export type ProductList = Json<Contract.ProductList>;
+export type PricedLine = Json<Contract.PricedLine>;
+export type PriceSummary = Json<Contract.PriceSummary>;
+export type Quote = Json<Contract.Quote>;
+export type PaymentAttempt = Json<Contract.PaymentAttempt>;
+export type Order = Json<Contract.Order>;
+export type OrderSummary = Json<Contract.OrderSummary>;
+export type OrderList = Json<Contract.OrderList>;
+export type PaymentResult = Json<Contract.PaymentResult>;
+export type EmailFailureSetting = Json<Contract.EmailFailureSetting>;
+export type EmailRetry = Json<Contract.EmailRetry>;
+export type OutboxEvent = Json<Contract.OutboxEvent>;
+export type Job = Json<Contract.Job>;
+export type QueueOverview = Json<Contract.QueueOverview>;
+export type SystemEmail = Json<Contract.SystemEmail>;
+export type SystemOverview = Json<Contract.SystemOverview>;

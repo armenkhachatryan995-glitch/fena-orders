@@ -5,11 +5,14 @@ import {
   type Category,
   type Country,
   type Currency,
+  type AppliedCoupon,
+  type PricedLine,
+  type Quote,
 } from '@fena/shared';
 import { ApiProperty } from '@nestjs/swagger';
 import type { OrderDraft } from '../order-draft.service';
 
-export class QuoteCouponDto {
+export class QuoteCouponDto implements AppliedCoupon {
   @ApiProperty({ example: 'SOFA20' })
   code!: string;
 
@@ -20,7 +23,7 @@ export class QuoteCouponDto {
   category!: Category;
 }
 
-export class QuoteLineDto {
+export class QuoteLineDto implements PricedLine {
   @ApiProperty({ example: 'prod_oak_table' })
   productId!: string;
 
@@ -53,7 +56,7 @@ export class QuoteLineDto {
 }
 
 /** Price preview. All amounts are integer minor units of `currency`. */
-export class QuoteDto {
+export class QuoteDto implements Quote {
   @ApiProperty({ enum: CURRENCIES })
   currency!: Currency;
 

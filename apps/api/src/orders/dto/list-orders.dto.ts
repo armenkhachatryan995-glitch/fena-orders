@@ -1,6 +1,9 @@
 import {
   CURRENCIES,
   type Currency,
+  type OrderList,
+  type PageMeta,
+  type OrderSummary,
   ORDER_STATUSES,
   type OrderStatus,
   PAYMENT_STATUSES,
@@ -35,7 +38,7 @@ export class ListOrdersQueryDto extends EmailQueryDto {
 }
 
 /** One row of the order list. The full order is at `GET /orders/:id`. */
-export class OrderSummaryDto {
+export class OrderSummaryDto implements OrderSummary {
   @ApiProperty({ format: 'uuid' })
   id!: string;
 
@@ -68,7 +71,7 @@ export class OrderSummaryDto {
   lineCount!: number;
 }
 
-export class PageMetaDto {
+export class PageMetaDto implements PageMeta {
   @ApiProperty({ example: 1 })
   page!: number;
 
@@ -79,7 +82,7 @@ export class PageMetaDto {
   total!: number;
 }
 
-export class OrderListDto {
+export class OrderListDto implements OrderList {
   @ApiProperty({ type: [OrderSummaryDto] })
   data!: OrderSummaryDto[];
 

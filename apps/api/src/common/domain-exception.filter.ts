@@ -6,17 +6,14 @@ import {
   HttpStatus,
   Logger,
 } from '@nestjs/common';
+import type { ApiErrorBody } from '@fena/shared';
 import { Prisma } from '@prisma/client';
 import type { Response } from 'express';
 import { DomainError } from './domain-error';
 
-interface ErrorBody {
-  error: { code: string; message: string; details?: unknown };
-}
-
 interface ErrorResponse {
   status: number;
-  body: ErrorBody;
+  body: ApiErrorBody;
   headers?: Record<string, string>;
 }
 

@@ -1,5 +1,6 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
+import { JOB_STATES } from '@fena/shared';
 import type { Job, Queue } from 'bullmq';
 import { DomainError } from '../common/domain-error';
 import { ENV, type Env } from '../config/config.module';
@@ -8,15 +9,14 @@ import { type EmailRetryOutcome, EmailRetryService } from '../notifications/emai
 import { EMAIL_FAILURE_MODE_SETTING, isEmailFailureModeOn } from '../notifications/email-types';
 import { PrismaService } from '../prisma/prisma.service';
 import { QUEUE } from '../queues/queue-names';
-import {
-  JOB_STATES,
-  type JobCountsDto,
-  type JobDto,
-  type OutboxOverviewDto,
-  type QueueDto,
-  type QueuesOverviewDto,
-  type SystemEmailDto,
-  type SystemOverviewDto,
+import type {
+  JobCountsDto,
+  JobDto,
+  OutboxOverviewDto,
+  QueueDto,
+  QueuesOverviewDto,
+  SystemEmailDto,
+  SystemOverviewDto,
 } from './dto/system.dto';
 
 const OUTBOX_ROWS_SHOWN = 50;

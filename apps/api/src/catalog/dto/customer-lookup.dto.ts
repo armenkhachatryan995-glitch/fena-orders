@@ -6,10 +6,15 @@ import {
   type Country,
   type Currency,
 } from '@fena/shared';
+import {
+  COUPON_UNUSABLE_REASONS,
+  type Coupon,
+  type CouponUnusableReason,
+  type Customer,
+} from '@fena/shared';
 import { ApiProperty } from '@nestjs/swagger';
-import { COUPON_UNUSABLE_REASONS, type CouponUnusableReason } from '@fena/shared';
 
-export class CouponDto {
+export class CouponDto implements Coupon {
   @ApiProperty({ example: 'SOFA20' })
   code!: string;
 
@@ -30,7 +35,7 @@ export class CouponDto {
   reason!: CouponUnusableReason | null;
 }
 
-export class CustomerLookupDto {
+export class CustomerLookupDto implements Customer {
   @ApiProperty({ example: 'Alice Carter' })
   name!: string;
 

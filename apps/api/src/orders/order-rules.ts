@@ -1,7 +1,4 @@
-import { MAX_FAILED_PAYMENT_ATTEMPTS, type PaymentStatus } from '@fena/shared';
-
-export const ORDER_ACTIONS = ['pay', 'refund'] as const;
-export type OrderAction = (typeof ORDER_ACTIONS)[number];
+import { MAX_FAILED_PAYMENT_ATTEMPTS, type OrderAction, type PaymentStatus } from '@fena/shared';
 
 interface PaymentState {
   paymentStatus: PaymentStatus;

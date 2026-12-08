@@ -3,12 +3,14 @@ import {
   CURRENCIES,
   type Category,
   type Currency,
+  type Product,
+  type ProductList,
   PRODUCT_NOT_ORDERABLE_REASONS,
   type ProductNotOrderableReason,
 } from '@fena/shared';
 import { ApiProperty } from '@nestjs/swagger';
 
-export class ProductDto {
+export class ProductDto implements Product {
   @ApiProperty({ example: 'prod_headphones' })
   id!: string;
 
@@ -49,7 +51,7 @@ export class ProductDto {
   reason!: ProductNotOrderableReason | null;
 }
 
-export class ProductListDto {
+export class ProductListDto implements ProductList {
   @ApiProperty({ enum: CURRENCIES, description: 'Currency of every `priceMinor` in the list.' })
   currency!: Currency;
 

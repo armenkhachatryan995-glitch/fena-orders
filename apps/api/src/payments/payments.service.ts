@@ -1,4 +1,4 @@
-import { MAX_FAILED_PAYMENT_ATTEMPTS } from '@fena/shared';
+import { MAX_FAILED_PAYMENT_ATTEMPTS, type PaymentRequestOutcome } from '@fena/shared';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import { DomainError } from '../common/domain-error';
@@ -13,7 +13,7 @@ import { addOutboxEvent } from '../outbox/outbox-events';
 import type { DbClient } from '../prisma/db-client';
 import { PrismaService } from '../prisma/prisma.service';
 import { WRITE_TRANSACTION_OPTIONS } from '../prisma/write-transaction';
-import type { PaymentRequestOutcome, PaymentResultDto } from './dto/pay.dto';
+import type { PaymentResultDto } from './dto/pay.dto';
 
 const SIMULATED_DECLINE_REASON = 'Simulated decline';
 

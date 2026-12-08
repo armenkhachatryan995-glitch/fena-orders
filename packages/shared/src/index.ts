@@ -72,3 +72,5 @@ export const PRODUCT_NOT_ORDERABLE_REASONS = [
   'OUT_OF_STOCK',
 ] as const;
 export type ProductNotOrderableReason = (typeof PRODUCT_NOT_ORDERABLE_REASONS)[number];
+
+export * from './api-contract';

@@ -16,10 +16,16 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { NormalizeEmail } from '../../common/normalize-email';
-import { MAX_ITEM_QUANTITY, MAX_ORDER_ITEMS } from '@fena/shared';
+import {
+  type BasketItem,
+  MAX_ITEM_QUANTITY,
+  MAX_ORDER_ITEMS,
+  type OrderRequest,
+  type PlaceOrderRequest,
+} from '@fena/shared';
 import { normalizeCouponCode, TOKEN_FORMAT, TOKEN_PATTERN } from '../order-input';
 
-export class OrderItemDto {
+export class OrderItemDto implements BasketItem {
   @ApiProperty({ example: 'prod_oak_table', maxLength: 100, pattern: TOKEN_PATTERN.source })
   @IsString()
   @IsNotEmpty()
@@ -35,7 +41,7 @@ export class OrderItemDto {
 }
 
 /** Body of both `POST /orders/quote` and `POST /orders`. */
-export class CreateOrderDto {
+export class CreateOrderDto implements OrderRequest {
   @ApiProperty({
     example: 'alice@example.test',
     description: 'Identifies the customer. Letter case and surrounding spaces are ignored.',
@@ -77,7 +83,7 @@ export class CreateOrderDto {
 }
 
 /** Body of `POST /orders`: the quote's body, plus the total the customer agreed to. */
-export class PlaceOrderDto extends CreateOrderDto {
+export class PlaceOrderDto extends CreateOrderDto implements PlaceOrderRequest {
   @ApiPropertyOptional({
     type: Number,
     nullable: true,

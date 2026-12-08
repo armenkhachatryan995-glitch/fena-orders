@@ -1,6 +1,8 @@
-import type { ErrorCode } from '@fena/shared';
+import type { ApiErrorBody, ErrorCode } from '@fena/shared';
 import type {
   Customer,
+  EmailFailureSetting,
+  EmailRetry,
   Order,
   OrderList,
   OrderRequest,
@@ -58,9 +60,7 @@ interface RequestOptions {
   signal?: AbortSignal;
 }
 
-function isErrorBody(
-  value: unknown,
-): value is { error: { code: string; message: string; details?: unknown } } {
+function isErrorBody(value: unknown): value is ApiErrorBody {
   if (typeof value !== 'object' || value === null || !('error' in value)) return false;
   const { error } = value as { error: unknown };
   return (
@@ -173,11 +173,10 @@ export const api = {
   systemOverview: (signal?: AbortSignal) => request<SystemOverview>('/system/overview', { signal }),
 
   setEmailFailure: (enabled: boolean) =>
-    request<{ enabled: boolean }>('/system/email-failure', { method: 'PUT', body: { enabled } }),
+    request<EmailFailureSetting>('/system/email-failure', { method: 'PUT', body: { enabled } }),
 
   retryEmail: (orderId: string) =>
-    request<{ orderId: string; status: 'pending' }>(
-      `/system/emails/${encodeURIComponent(orderId)}/retry`,
-      { method: 'POST' },
-    ),
+    request<EmailRetry>(`/system/emails/${encodeURIComponent(orderId)}/retry`, {
+      method: 'POST',
+    }),
 };
