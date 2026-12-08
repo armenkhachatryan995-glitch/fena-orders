@@ -139,6 +139,7 @@ npm run dev
 |                                 |        | Web unit tests: components and pages against a fake `fetch`      | 118 passed |
 | `npm run test:int -w @fena/api` | Docker | API against real Postgres and Redis (Testcontainers), see below  | 364 passed |
 | `npm run e2e`                   | Docker | Browser tests of every flow through the whole stack (Playwright) | 9 passed   |
+| `npm run load-test`             | Docker | k6 load test of browsing and checkout, see docs/PRODUCTION.md    | 0 failed   |
 
 Counts are from a run on 2026-12-07.
 Also: `npm run lint`, `npm run typecheck`.
@@ -157,6 +158,9 @@ Also: `npm run lint`, `npm run typecheck`.
   (`npm run test:e2e -w @fena/web`) they skip themselves.
 - `npm run e2e:video` runs the same tests slowed down with step captions and writes one video
   per flow to `videos/` (open `videos/index.html`). About 9 minutes.
+- `npm run load-test` runs k6 in Docker against its own throwaway stack: one minute of browsing
+  and checkout at a steady rate, with thresholds. `LOAD=stress` ramps checkouts to 300 a second.
+  Results and what they do not show: docs/PRODUCTION.md, "Load test".
 - CI (`.github/workflows/ci.yml`) runs lint, typecheck, all tests and the builds.
 
 ## Project layout
@@ -172,5 +176,6 @@ apps/web/src                       React app (Vite, TanStack Query)
 apps/web/e2e                       browser tests
 packages/shared                    the API contract (request/response types, statuses, error codes) and constants used by both
 scripts/dev.mjs, e2e.mjs           `npm run dev`, `npm run e2e`
+scripts/load-test.*                `npm run load-test` (k6)
 docs/                              the four documents above; docs/plans holds design and plan
 ```

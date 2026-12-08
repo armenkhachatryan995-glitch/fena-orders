@@ -113,12 +113,12 @@ jobs and every job can be rebuilt from Postgres:
 - **Outbox and job history.** Delete or archive published outbox rows after some days;
   partition the table by date so that this is cheap.
 - **Reads.** Send order lists to a read replica. Move from offset to keyset pagination.
-- **Load test** the stock guard and the pay against expire race at production concurrency, and
-  measure lock waits on popular products. The stock row of a popular product is a point where
-  orders queue: each create holds its row lock until it commits (order, lines, coupon and
-  outbox row are written after the stock is taken), a few milliseconds, so one product takes
-  roughly 100 to 200 orders a second. Fixes, in order: take the stock last, just before the
-  commit, to shorten the hold; then batch reservations for hot products into one `UPDATE`.
+- **Hot products.** The stock row of a popular product is a point where orders queue: each
+  create holds its row lock until it commits (order, lines, coupon and outbox row are written
+  after the stock is taken). The load test below took 300 orders a second on one product
+  without errors, but its p99 grew to about 200 ms. Fixes, in order: take the stock last, just
+  before the commit, to shorten the hold; then batch reservations for hot products into one
+  `UPDATE`. Repeat the load test on production hardware, and measure lock waits there.
 - **Fewer queries per read.** `GET /orders/:id`, polled every 3 seconds per open order page,
   runs 6 to 7 queries (the order, one per relation, the database clock). Prisma's
   `relationJoins` would make it one or two.
@@ -127,6 +127,30 @@ jobs and every job can be rebuilt from Postgres:
 - **Worker pools.** Separate worker deployments per queue, so that an email backlog does not
   delay expiry.
 - **Live updates.** Replace polling of the order page with server-sent events if it matters.
+
+## Load test
+
+`npm run load-test` runs k6 (in Docker) against a new, throwaway Compose project, through nginx
+like the browser. Every checkout orders the same backorder product, so every order updates one
+stock row: the worst case for lock contention. `LOAD=stress` ramps the rate instead;
+`API_REPLICAS=2` runs two API instances.
+
+Results of 2026-12-08, one API instance and one worker, on a laptop (Apple M3, 8 cores, Docker
+with 8 GB) that also ran k6, Postgres and Redis:
+
+| Run               | Traffic                                                                    | Requests       | Failed | Latency (all requests)                            |
+| ----------------- | -------------------------------------------------------------------------- | -------------- | ------ | ------------------------------------------------- |
+| steady, 1 minute  | 50 browse/s (lookup, products, quote) + 10 checkouts/s (create, pay, read) | 10,803 (180/s) | 0      | browse p95 2.1 ms; checkout p95 8.7 ms, p99 14 ms |
+| stress, 2 minutes | checkouts ramped 10 → 300/s (900 requests/s at the end)                    | 45,141 (376/s) | 0      | median 3.4 ms, p95 62 ms, p99 203 ms, max 0.94 s  |
+
+- Every check passed: each order was created, paid (`paid` in the answer) and read back.
+- In the stress run 103 of 15,150 checkouts (0.7%) could not start on time: k6 needed more
+  virtual users during one pause of about a second near 170 checkouts/s. Latency, not errors.
+- Not found: the breaking point. 300 checkouts a second on one product was not it on this
+  machine.
+- Not measured: how fast the worker sends the emails of 15,000 paid orders afterwards, and the
+  cost of the page polling. The numbers describe this laptop, not production: there the
+  database is on its own machine and the network adds latency to every query.
 
 ## Data and compliance
 
